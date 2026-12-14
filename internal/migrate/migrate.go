@@ -38,6 +38,11 @@ func RunFullMigration(ctx context.Context, sourceDSN string, targetDB *pgxpool.P
 
 	slog.Info("Старт полной миграции Symfony Postgres -> tko_db", "truncate", truncate)
 
+	caps, err := detectSourceSchemaCaps(ctx, sourceDB)
+	if err != nil {
+		return err
+	}
+
 	tx, err := targetDB.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin target tx: %w", err)
@@ -51,7 +56,7 @@ func RunFullMigration(ctx context.Context, sourceDSN string, targetDB *pgxpool.P
 		}
 	}
 
-	validPolygons, err := migratePolygons(ctx, sourceDB, tx)
+	validPolygons, err := migratePolygons(ctx, sourceDB, tx, caps.hasPolygonWeighGate)
 	if err != nil {
 		return err
 	}
@@ -65,13 +70,22 @@ func RunFullMigration(ctx context.Context, sourceDSN string, targetDB *pgxpool.P
 		return err
 	}
 
-	skippedOrphans, skippedDups, skippedInvalid, err := migrateVehiclesAndLinks(ctx, sourceDB, tx, validPolygons, orgDskToLocal)
-	if err != nil {
-		return err
+	var skippedOrphans, skippedDups, skippedInvalid int64
+	if caps.hasVehiclesTable {
+		skippedOrphans, skippedDups, skippedInvalid, err = migrateVehiclesAndLinks(ctx, sourceDB, tx, validPolygons, orgDskToLocal)
+		if err != nil {
+			return err
+		}
+	} else {
+		slog.Info("Таблица analytics_tko_vehicle отсутствует в источнике, перенос ТС пропущен")
 	}
 
-	if err := migrateWeighings(ctx, sourceDB, tx); err != nil {
-		return err
+	if caps.hasWeighingsTable {
+		if err := migrateWeighings(ctx, sourceDB, tx); err != nil {
+			return err
+		}
+	} else {
+		slog.Info("Таблица analytics_tko_polygon_weighing отсутствует в источнике, перенос взвешиваний пропущен")
 	}
 
 	for _, table := range []string{"polygons", "analytics_tko", "organizations", "vehicles", "weighings"} {
@@ -85,7 +99,7 @@ func RunFullMigration(ctx context.Context, sourceDSN string, targetDB *pgxpool.P
 	}
 
 	slog.Info("Миграция завершена, запускаем автоматическую сверку...")
-	return verifyMigration(ctx, sourceDB, targetDB, skippedOrphans, skippedDups, skippedInvalid, true)
+	return verifyMigration(ctx, sourceDB, targetDB, caps, skippedOrphans, skippedDups, skippedInvalid, true)
 }
 
 // RunSyncWeighings идемпотентно дотягивает новые взвешивания из Symfony и обновляет свежие поля weigh_gate_*.
@@ -97,6 +111,15 @@ func RunSyncWeighings(ctx context.Context, sourceDSN string, targetDB *pgxpool.P
 	defer sourceDB.Close()
 
 	slog.Info("Старт идемпотентного долива взвешиваний (-sync-weighings)...")
+
+	caps, err := detectSourceSchemaCaps(ctx, sourceDB)
+	if err != nil {
+		return err
+	}
+	if !caps.hasWeighingsTable && !caps.hasPolygonWeighGate {
+		slog.Info("В источнике отсутствуют таблицы/колонки weigh-gate, долив не требуется")
+		return nil
+	}
 
 	tx, err := targetDB.Begin(ctx)
 	if err != nil {
@@ -113,112 +136,116 @@ func RunSyncWeighings(ctx context.Context, sourceDSN string, targetDB *pgxpool.P
 		return err
 	}
 
-	// Долив новых взвешиваний без принудительного id (чтобы не конфликтовать с PK уже записанных в tko_db строк)
-	rows, err := sourceDB.Query(ctx, `
-		SELECT polygon_id,
-		       vehicle_id,
-		       plate,
-		       weight_kg,
-		       weighed_at AT TIME ZONE 'UTC',
-		       COALESCE(created_at AT TIME ZONE 'UTC', NOW())
-		FROM analytics_tko_polygon_weighing
-		ORDER BY id ASC
-	`)
-	if err != nil {
-		return fmt.Errorf("query source weighings: %w", err)
-	}
-	defer rows.Close()
-
 	inserted := 0
 	skipped := 0
-	for rows.Next() {
-		var (
-			polygonID int64
-			vehicleID *int64
-			plate     string
-			weightKg  int
-			weighedAt time.Time
-			createdAt time.Time
-		)
-		if err := rows.Scan(&polygonID, &vehicleID, &plate, &weightKg, &weighedAt, &createdAt); err != nil {
-			return fmt.Errorf("scan source weighing: %w", err)
-		}
-		if !validPolygons[polygonID] {
-			slog.Warn("Пропущено взвешивание для отсутствующего полигона", "polygon_id", polygonID, "plate", plate)
-			skipped++
-			continue
-		}
-		if vehicleID != nil && !validVehicles[*vehicleID] {
-			vehicleID = nil
-		}
-
-		tag, err := tx.Exec(ctx, `
-			INSERT INTO weighings (polygon_id, vehicle_id, plate, weight_kg, weighed_at, created_at)
-			VALUES ($1, $2, $3, $4, $5, $6)
-			ON CONFLICT (polygon_id, plate, weight_kg, weighed_at) DO NOTHING
-		`, polygonID, vehicleID, plate, weightKg, weighedAt.UTC().Truncate(time.Second), createdAt.UTC().Truncate(time.Second))
+	if caps.hasWeighingsTable {
+		// Долив новых взвешиваний без принудительного id (чтобы не конфликтовать с PK уже записанных в tko_db строк)
+		rows, err := sourceDB.Query(ctx, `
+			SELECT polygon_id,
+			       vehicle_id,
+			       plate,
+			       weight_kg,
+			       weighed_at AT TIME ZONE 'UTC',
+			       COALESCE(created_at AT TIME ZONE 'UTC', NOW())
+			FROM analytics_tko_polygon_weighing
+			ORDER BY id ASC
+		`)
 		if err != nil {
-			return fmt.Errorf("insert synced weighing: %w", err)
+			return fmt.Errorf("query source weighings: %w", err)
 		}
-		if tag.RowsAffected() > 0 {
-			inserted++
-		} else {
-			skipped++
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("iterate source weighings: %w", err)
-	}
+		defer rows.Close()
 
-	// Подтягиваем более свежие поля weigh_gate_* у полигонов (не затирая более новые heartbeat в tko_db)
-	polyRows, err := sourceDB.Query(ctx, `
-		SELECT id,
-		       weigh_gate_online,
-		       weigh_gate_camera_connected,
-		       weigh_gate_scale_connected,
-		       weigh_gate_last_seen_at AT TIME ZONE 'UTC'
-		FROM polygon
-		WHERE weigh_gate_last_seen_at IS NOT NULL
-	`)
-	if err != nil {
-		return fmt.Errorf("query source polygon heartbeat: %w", err)
+		for rows.Next() {
+			var (
+				polygonID int64
+				vehicleID *int64
+				plate     string
+				weightKg  int
+				weighedAt time.Time
+				createdAt time.Time
+			)
+			if err := rows.Scan(&polygonID, &vehicleID, &plate, &weightKg, &weighedAt, &createdAt); err != nil {
+				return fmt.Errorf("scan source weighing: %w", err)
+			}
+			if !validPolygons[polygonID] {
+				slog.Warn("Пропущено взвешивание для отсутствующего полигона", "polygon_id", polygonID, "plate", plate)
+				skipped++
+				continue
+			}
+			if vehicleID != nil && !validVehicles[*vehicleID] {
+				vehicleID = nil
+			}
+
+			tag, err := tx.Exec(ctx, `
+				INSERT INTO weighings (polygon_id, vehicle_id, plate, weight_kg, weighed_at, created_at)
+				VALUES ($1, $2, $3, $4, $5, $6)
+				ON CONFLICT (polygon_id, plate, weight_kg, weighed_at) DO NOTHING
+			`, polygonID, vehicleID, plate, weightKg, weighedAt.UTC().Truncate(time.Second), createdAt.UTC().Truncate(time.Second))
+			if err != nil {
+				return fmt.Errorf("insert synced weighing: %w", err)
+			}
+			if tag.RowsAffected() > 0 {
+				inserted++
+			} else {
+				skipped++
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("iterate source weighings: %w", err)
+		}
 	}
-	defer polyRows.Close()
 
 	updatedPolygons := 0
-	for polyRows.Next() {
-		var (
-			id              int64
-			online          bool
-			cameraConnected bool
-			scaleConnected  bool
-			lastSeen        *time.Time
-		)
-		if err := polyRows.Scan(&id, &online, &cameraConnected, &scaleConnected, &lastSeen); err != nil {
-			return fmt.Errorf("scan source polygon heartbeat: %w", err)
-		}
-		if lastSeen == nil {
-			continue
-		}
-		lsUTC := lastSeen.UTC().Truncate(time.Second)
-		tag, err := tx.Exec(ctx, `
-			UPDATE polygons
-			SET weigh_gate_online = $1,
-			    weigh_gate_camera_connected = $2,
-			    weigh_gate_scale_connected = $3,
-			    weigh_gate_last_seen_at = $4
-			WHERE id = $5
-			  AND (weigh_gate_last_seen_at IS NULL OR weigh_gate_last_seen_at < $4)
-		`, online, cameraConnected, scaleConnected, lsUTC, id)
+	if caps.hasPolygonWeighGate {
+		// Подтягиваем более свежие поля weigh_gate_* у полигонов (не затирая более новые heartbeat в tko_db)
+		polyRows, err := sourceDB.Query(ctx, `
+			SELECT id,
+			       weigh_gate_online,
+			       weigh_gate_camera_connected,
+			       weigh_gate_scale_connected,
+			       weigh_gate_last_seen_at AT TIME ZONE 'UTC'
+			FROM polygon
+			WHERE weigh_gate_last_seen_at IS NOT NULL
+		`)
 		if err != nil {
-			return fmt.Errorf("update polygon heartbeat %d: %w", id, err)
+			return fmt.Errorf("query source polygon heartbeat: %w", err)
 		}
-		if tag.RowsAffected() > 0 {
-			updatedPolygons++
+		defer polyRows.Close()
+
+		for polyRows.Next() {
+			var (
+				id              int64
+				online          bool
+				cameraConnected bool
+				scaleConnected  bool
+				lastSeen        *time.Time
+			)
+			if err := polyRows.Scan(&id, &online, &cameraConnected, &scaleConnected, &lastSeen); err != nil {
+				return fmt.Errorf("scan source polygon heartbeat: %w", err)
+			}
+			if lastSeen == nil {
+				continue
+			}
+			lsUTC := lastSeen.UTC().Truncate(time.Second)
+			tag, err := tx.Exec(ctx, `
+				UPDATE polygons
+				SET weigh_gate_online = $1,
+				    weigh_gate_camera_connected = $2,
+				    weigh_gate_scale_connected = $3,
+				    weigh_gate_last_seen_at = $4
+				WHERE id = $5
+				  AND (weigh_gate_last_seen_at IS NULL OR weigh_gate_last_seen_at < $4)
+			`, online, cameraConnected, scaleConnected, lsUTC, id)
+			if err != nil {
+				return fmt.Errorf("update polygon heartbeat %d: %w", id, err)
+			}
+			if tag.RowsAffected() > 0 {
+				updatedPolygons++
+			}
 		}
-	}
-	if err := polyRows.Err(); err != nil {
-		return fmt.Errorf("iterate source polygon heartbeat: %w", err)
+		if err := polyRows.Err(); err != nil {
+			return fmt.Errorf("iterate source polygon heartbeat: %w", err)
+		}
 	}
 
 	if err := resetSequence(ctx, tx, "weighings"); err != nil {
@@ -230,7 +257,7 @@ func RunSyncWeighings(ctx context.Context, sourceDSN string, targetDB *pgxpool.P
 	}
 
 	slog.Info("Долив взвешиваний завершён", "inserted", inserted, "skipped_duplicates", skipped, "updated_polygons", updatedPolygons)
-	return verifyMigration(ctx, sourceDB, targetDB, 0, 0, 0, false)
+	return verifyMigration(ctx, sourceDB, targetDB, caps, 0, 0, 0, false)
 }
 
 func connectSource(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
@@ -250,8 +277,56 @@ func connectSource(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 	return pool, nil
 }
 
-func migratePolygons(ctx context.Context, src *pgxpool.Pool, tx pgx.Tx) (map[int64]bool, error) {
-	rows, err := src.Query(ctx, `
+type sourceSchemaCaps struct {
+	hasPolygonWeighGate bool
+	hasVehiclesTable    bool
+	hasWeighingsTable   bool
+}
+
+func detectSourceSchemaCaps(ctx context.Context, src *pgxpool.Pool) (sourceSchemaCaps, error) {
+	var caps sourceSchemaCaps
+	if err := src.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM information_schema.columns
+			WHERE table_schema = current_schema()
+			  AND table_name = 'polygon'
+			  AND column_name = 'weigh_gate_online'
+		),
+		EXISTS (
+			SELECT 1 FROM information_schema.tables
+			WHERE table_schema = current_schema()
+			  AND table_name = 'analytics_tko_vehicle'
+		),
+		EXISTS (
+			SELECT 1 FROM information_schema.tables
+			WHERE table_schema = current_schema()
+			  AND table_name = 'analytics_tko_polygon_weighing'
+		)
+	`).Scan(&caps.hasPolygonWeighGate, &caps.hasVehiclesTable, &caps.hasWeighingsTable); err != nil {
+		return sourceSchemaCaps{}, fmt.Errorf("detect source schema capabilities: %w", err)
+	}
+	return caps, nil
+}
+
+func migratePolygons(ctx context.Context, src *pgxpool.Pool, tx pgx.Tx, hasWeighGateCols bool) (map[int64]bool, error) {
+	query := `
+		SELECT id,
+		       name,
+		       gps_lat,
+		       gps_lng,
+		       contact_name,
+		       contact_phone,
+		       is_active,
+		       sort_order,
+		       FALSE,
+		       FALSE,
+		       FALSE,
+		       NULL::timestamptz
+		FROM polygon
+		ORDER BY id ASC
+	`
+	if hasWeighGateCols {
+		query = `
 		SELECT id,
 		       name,
 		       gps_lat,
@@ -266,7 +341,9 @@ func migratePolygons(ctx context.Context, src *pgxpool.Pool, tx pgx.Tx) (map[int
 		       weigh_gate_last_seen_at AT TIME ZONE 'UTC'
 		FROM polygon
 		ORDER BY id ASC
-	`)
+	`
+	}
+	rows, err := src.Query(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("query source polygon: %w", err)
 	}
@@ -801,6 +878,7 @@ func ParsePolygonIDsJSON(raw []byte) ([]int64, int64, error) {
 func verifyMigration(
 	ctx context.Context,
 	src, dst *pgxpool.Pool,
+	caps sourceSchemaCaps,
 	skippedOrphans, skippedDups, skippedInvalid int64,
 	strict bool,
 ) error {
@@ -811,24 +889,30 @@ func verifyMigration(
 	// 1. Количество строк по всем 6 таблицам
 	countChecks := []struct {
 		label    string
+		enabled  bool
 		srcQuery string
 		dstQuery string
 		adjust   int64
 	}{
-		{"polygons", `SELECT COUNT(*) FROM polygon`, `SELECT COUNT(*) FROM polygons`, 0},
-		{"analytics_tko", `SELECT COUNT(*) FROM analytics_tko`, `SELECT COUNT(*) FROM analytics_tko`, 0},
-		{"organizations", `SELECT COUNT(*) FROM organization WHERE parent_id IS NULL AND deleted_at IS NULL`, `SELECT COUNT(*) FROM organizations`, 0},
-		{"vehicles", `SELECT COUNT(*) FROM analytics_tko_vehicle`, `SELECT COUNT(*) FROM vehicles`, 0},
+		{"polygons", true, `SELECT COUNT(*) FROM polygon`, `SELECT COUNT(*) FROM polygons`, 0},
+		{"analytics_tko", true, `SELECT COUNT(*) FROM analytics_tko`, `SELECT COUNT(*) FROM analytics_tko`, 0},
+		{"organizations", true, `SELECT COUNT(*) FROM organization WHERE parent_id IS NULL AND deleted_at IS NULL`, `SELECT COUNT(*) FROM organizations`, 0},
+		{"vehicles", caps.hasVehiclesTable, `SELECT COUNT(*) FROM analytics_tko_vehicle`, `SELECT COUNT(*) FROM vehicles`, 0},
 		{
 			"vehicle_polygons",
+			caps.hasVehiclesTable,
 			`SELECT COALESCE(SUM(jsonb_array_length(polygon_ids)), 0) FROM analytics_tko_vehicle WHERE jsonb_typeof(polygon_ids) = 'array'`,
 			`SELECT COUNT(*) FROM vehicle_polygons`,
 			skippedOrphans + skippedDups + skippedInvalid,
 		},
-		{"weighings", `SELECT COUNT(*) FROM analytics_tko_polygon_weighing`, `SELECT COUNT(*) FROM weighings`, 0},
+		{"weighings", caps.hasWeighingsTable, `SELECT COUNT(*) FROM analytics_tko_polygon_weighing`, `SELECT COUNT(*) FROM weighings`, 0},
 	}
 
 	for _, chk := range countChecks {
+		if !chk.enabled {
+			fmt.Printf("[%-8s] %-18s (отсутствует в БД-источнике)\n", "SKIPPED", chk.label)
+			continue
+		}
 		var srcCnt, dstCnt int64
 		if err := src.QueryRow(ctx, chk.srcQuery).Scan(&srcCnt); err != nil {
 			return fmt.Errorf("verify count src %s: %w", chk.label, err)
@@ -869,50 +953,54 @@ func verifyMigration(
 
 	// 3. Weighings: SUM(weight_kg), MIN(weighed_at), MAX(weighed_at)
 	fmt.Println("---------------------------------------------------------------")
-	var (
-		srcWeight, dstWeight int64
-		srcMin, srcMax       *time.Time
-		dstMin, dstMax       *time.Time
-	)
-	if err := src.QueryRow(ctx, `
-		SELECT COALESCE(SUM(weight_kg), 0),
-		       MIN(weighed_at AT TIME ZONE 'UTC'),
-		       MAX(weighed_at AT TIME ZONE 'UTC')
-		FROM analytics_tko_polygon_weighing
-	`).Scan(&srcWeight, &srcMin, &srcMax); err != nil {
-		return fmt.Errorf("verify weighings src: %w", err)
-	}
-	if err := dst.QueryRow(ctx, `
-		SELECT COALESCE(SUM(weight_kg), 0),
-		       MIN(weighed_at),
-		       MAX(weighed_at)
-		FROM weighings
-	`).Scan(&dstWeight, &dstMin, &dstMax); err != nil {
-		return fmt.Errorf("verify weighings dst: %w", err)
-	}
+	if !caps.hasWeighingsTable {
+		fmt.Printf("[%-8s] weighings SUM/MIN/MAX (отсутствует в БД-источнике)\n", "SKIPPED")
+	} else {
+		var (
+			srcWeight, dstWeight int64
+			srcMin, srcMax       *time.Time
+			dstMin, dstMax       *time.Time
+		)
+		if err := src.QueryRow(ctx, `
+			SELECT COALESCE(SUM(weight_kg), 0),
+			       MIN(weighed_at AT TIME ZONE 'UTC'),
+			       MAX(weighed_at AT TIME ZONE 'UTC')
+			FROM analytics_tko_polygon_weighing
+		`).Scan(&srcWeight, &srcMin, &srcMax); err != nil {
+			return fmt.Errorf("verify weighings src: %w", err)
+		}
+		if err := dst.QueryRow(ctx, `
+			SELECT COALESCE(SUM(weight_kg), 0),
+			       MIN(weighed_at),
+			       MAX(weighed_at)
+			FROM weighings
+		`).Scan(&dstWeight, &dstMin, &dstMax); err != nil {
+			return fmt.Errorf("verify weighings dst: %w", err)
+		}
 
-	weightStatus := "OK"
-	if strict && srcWeight != dstWeight {
-		weightStatus = "MISMATCH"
-		mismatches = append(mismatches, fmt.Sprintf("weighings SUM(weight_kg): src=%d dst=%d", srcWeight, dstWeight))
-	}
-	fmt.Printf("[%-8s] weighings SUM(weight_kg)  src=%-15d dst=%d\n", weightStatus, srcWeight, dstWeight)
+		weightStatus := "OK"
+		if strict && srcWeight != dstWeight {
+			weightStatus = "MISMATCH"
+			mismatches = append(mismatches, fmt.Sprintf("weighings SUM(weight_kg): src=%d dst=%d", srcWeight, dstWeight))
+		}
+		fmt.Printf("[%-8s] weighings SUM(weight_kg)  src=%-15d dst=%d\n", weightStatus, srcWeight, dstWeight)
 
-	srcMinStr, dstMinStr := formatTimePtr(srcMin), formatTimePtr(dstMin)
-	minStatus := "OK"
-	if strict && srcMinStr != dstMinStr {
-		minStatus = "MISMATCH"
-		mismatches = append(mismatches, fmt.Sprintf("weighings MIN(weighed_at): src=%s dst=%s", srcMinStr, dstMinStr))
-	}
-	fmt.Printf("[%-8s] weighings MIN(weighed_at) src=%-22s dst=%s\n", minStatus, srcMinStr, dstMinStr)
+		srcMinStr, dstMinStr := formatTimePtr(srcMin), formatTimePtr(dstMin)
+		minStatus := "OK"
+		if strict && srcMinStr != dstMinStr {
+			minStatus = "MISMATCH"
+			mismatches = append(mismatches, fmt.Sprintf("weighings MIN(weighed_at): src=%s dst=%s", srcMinStr, dstMinStr))
+		}
+		fmt.Printf("[%-8s] weighings MIN(weighed_at) src=%-22s dst=%s\n", minStatus, srcMinStr, dstMinStr)
 
-	srcMaxStr, dstMaxStr := formatTimePtr(srcMax), formatTimePtr(dstMax)
-	maxStatus := "OK"
-	if strict && srcMaxStr != dstMaxStr {
-		maxStatus = "MISMATCH"
-		mismatches = append(mismatches, fmt.Sprintf("weighings MAX(weighed_at): src=%s dst=%s", srcMaxStr, dstMaxStr))
+		srcMaxStr, dstMaxStr := formatTimePtr(srcMax), formatTimePtr(dstMax)
+		maxStatus := "OK"
+		if strict && srcMaxStr != dstMaxStr {
+			maxStatus = "MISMATCH"
+			mismatches = append(mismatches, fmt.Sprintf("weighings MAX(weighed_at): src=%s dst=%s", srcMaxStr, dstMaxStr))
+		}
+		fmt.Printf("[%-8s] weighings MAX(weighed_at) src=%-22s dst=%s\n", maxStatus, srcMaxStr, dstMaxStr)
 	}
-	fmt.Printf("[%-8s] weighings MAX(weighed_at) src=%-22s dst=%s\n", maxStatus, srcMaxStr, dstMaxStr)
 	fmt.Println("===============================================================")
 
 	if strict && len(mismatches) > 0 {

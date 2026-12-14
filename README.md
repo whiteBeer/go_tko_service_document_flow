@@ -27,13 +27,63 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o main ./cmd/main.go
 ### 3. Запуск контейнеров и миграции схемы (`goose`)
 ```bash
 docker compose up -d tko_db
-goose up
+set -a; source .env; set +a
+~/go/bin/goose up
 docker compose up -d --build tko_service
 ```
-В `.env` уже заданы `GOOSE_DRIVER`, `GOOSE_DBSTRING` и `GOOSE_MIGRATION_DIR`, поэтому достаточно выполнить `goose up` (если переменные окружения загружены в сессию) либо:
+В `.env` уже заданы `GOOSE_DRIVER`, `GOOSE_DBSTRING` и `GOOSE_MIGRATION_DIR`. Если переменные не экспортированы в shell, можно передать строку подключения явно:
 ```bash
-goose -dir migrations postgres "postgresql://root:password@localhost:5435/tko_db?sslmode=disable" up
+~/go/bin/goose -dir migrations postgres "postgresql://root:password@localhost:5435/tko_db?sslmode=disable" up
 ```
+
+## Развёртывание на сервере (пошагово)
+
+> **Важно:** `symfony_documents_flow` обновляйте и мигрируйте **последним шагом** — после переноса и сверки данных в `tko_db` (миграция Symfony удаляет старые таблицы `analytics_tko` и `polygon`).
+
+1. **Бэкап БД Symfony** перед началом работ:
+   ```bash
+   docker exec postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > ~/symfony_before_tko_$(date +%F_%H%M).dump
+   ```
+2. **Убедитесь, что запущен `go_directory_document_flow`** (в одной Docker-сети `project-net` и в одном родительском каталоге с `symfony_documents_flow`).
+3. **Клонируйте `go_tko_service_document_flow`** рядом с `symfony_documents_flow` (в `docker-compose.yml` используются относительные пути `../postgres_data_tko` и `../symfony_documents_flow/config/jwt/public.pem`) и настройте `.env`:
+   - `ENV=prod`
+   - `DB_PORT` — свободный порт на хосте (по умолчанию `5435`; если занят, укажите другой, внутри контейнера сервис всё равно использует `5432`)
+   - `DB_PASSWORD` — надёжный пароль
+   - `WEIGH_GATE_API_KEY` — пароль для `weigh-gate.exe`
+   - `DIRECTORY_SERVICE_TOKEN` — тот же токен, что в `go_directory_document_flow/.env`
+   - `SOURCE_PG_DSN` — DSN БД Symfony через внутреннюю сеть `project-net` (`postgresql://<USER>:<PASS>@postgres:5432/<DB>?sslmode=disable`)
+4. **Поднимите БД и накатите миграции:**
+   ```bash
+   docker compose up -d tko_db
+   set -a; source .env; set +a
+   ~/go/bin/goose up
+   ```
+5. **Соберите бинарник и запустите сервис:**
+   ```bash
+   GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o main ./cmd/main.go
+   docker compose up -d --build tko_service
+   docker logs --tail 20 tko_service
+   ```
+   В логах должно появиться `TKO service starting port=8091`.
+6. **Перенесите данные из Symfony в `tko_db` и проверьте отчёт сверки (`[OK]`):**
+   ```bash
+   docker exec tko_service ./main -migrate-pg -truncate
+   ```
+7. **Обновите `pulse_front_document_flow` и перезагрузите Nginx:**
+   ```bash
+   cd ../pulse_front_document_flow
+   git pull && npm ci && npm run build
+   docker compose restart next
+   docker exec analytics_nginx nginx -t && docker exec analytics_nginx nginx -s reload
+   ```
+8. **При необходимости долейте взвешивания, очистите `SOURCE_PG_DSN` в `.env` и перезапустите `tko_service`:**
+   ```bash
+   cd ../go_tko_service_document_flow
+   docker exec tko_service ./main -sync-weighings
+   # очистите SOURCE_PG_DSN= в .env
+   docker compose up -d tko_service
+   ```
+9. **Только после проверки работы в браузере обновите `symfony_documents_flow`** (`git pull`, `cache:clear`/`cache:warmup` от `www-data`, затем `doctrine:migrations:migrate`).
 
 ## Миграция данных из Symfony Postgres → `tko_db`
 
