@@ -76,10 +76,9 @@ docker compose up -d --build tko_service
    docker compose restart next
    docker exec analytics_nginx nginx -t && docker exec analytics_nginx nginx -s reload
    ```
-8. **При необходимости долейте взвешивания, очистите `SOURCE_PG_DSN` в `.env` и перезапустите `tko_service`:**
+8. **Очистите `SOURCE_PG_DSN` в `.env` и перезапустите `tko_service`:**
    ```bash
    cd ../go_tko_service_document_flow
-   docker exec tko_service ./main -sync-weighings
    # очистите SOURCE_PG_DSN= в .env
    docker compose up -d tko_service
    ```
@@ -97,14 +96,7 @@ go run ./cmd/main.go -migrate-pg -truncate
 # Или внутри контейнера tko_service:
 docker exec tko_service ./main -migrate-pg -truncate
 ```
-Флаг `-truncate` предварительно очищает все 5 таблиц (`weighings`, `vehicle_polygons`, `vehicles`, `analytics_tko`, `polygons`) перед чистой заливкой. По завершении выводится отчёт сверки числа строк (включая `vehicle_polygons`), `SUM` всех 9 числовых метрик `analytics_tko`, а также `SUM(weight_kg)` и `MIN/MAX(weighed_at)` по `weighings`.
-
-### Идемпотентный долив взвешиваний после переключения Nginx
-Если в зазоре перезагрузки nginx в Symfony успели прийти новые события от `weigh-gate.exe`, выполните:
-```bash
-docker exec tko_service ./main -sync-weighings
-```
-Команда безопасно дотягивает недостающие взвешивания (`ON CONFLICT (polygon_id, plate, weight_kg, weighed_at) DO NOTHING`), обновляет свежие поля `weigh_gate_*` у полигонов и актуализирует последовательность `weighings_id_seq`.
+Флаг `-truncate` предварительно очищает все 6 таблиц (`weighings`, `vehicle_polygons`, `vehicles`, `organizations`, `analytics_tko`, `polygons`) перед чистой заливкой. По завершении выводится отчёт сверки числа строк и `SUM` всех 9 числовых метрик `analytics_tko`.
 
 ## Резервное копирование и DbGate
 

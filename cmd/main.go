@@ -15,7 +15,6 @@ import (
 func main() {
 	migratePG := flag.Bool("migrate-pg", false, "Перенести данные из Symfony PostgreSQL (SOURCE_PG_DSN) в tko_db")
 	truncate := flag.Bool("truncate", false, "Очистить целевые таблицы перед -migrate-pg")
-	syncWeighings := flag.Bool("sync-weighings", false, "Идемпотентный долив новых взвешиваний из Symfony PostgreSQL в tko_db")
 	flag.Parse()
 
 	cfg := config.Load()
@@ -37,14 +36,6 @@ func main() {
 	if *migratePG {
 		if err := migrate.RunFullMigration(context.Background(), cfg.SourcePGDSN, db, *truncate); err != nil {
 			slog.Error("Ошибка миграции данных", "error", err)
-			os.Exit(1)
-		}
-		return
-	}
-
-	if *syncWeighings {
-		if err := migrate.RunSyncWeighings(context.Background(), cfg.SourcePGDSN, db); err != nil {
-			slog.Error("Ошибка долива взвешиваний", "error", err)
 			os.Exit(1)
 		}
 		return
