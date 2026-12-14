@@ -1,0 +1,23 @@
+services:
+  tko_dbgate:
+    container_name: tko_dbgate
+    image: dbgate/dbgate:5.5.6-alpine
+    restart: "no"
+    ports:
+      # Используем порт 8095 только локально (127.0.0.1) для просмотра tko_db
+      - "127.0.0.1:8095:3000"
+    environment:
+      CONNECTIONS: con1
+      LABEL_con1: TKO Postgres
+      SERVER_con1: tko_postgres
+      USER_con1: ${DB_USER:-root}
+      PASSWORD_con1: ${DB_PASSWORD:?DB_PASSWORD must be set}
+      PORT_con1: 5432
+      ENGINE_con1: postgres@dbgate-plugin-postgres
+    networks:
+      - tko-net
+
+networks:
+  tko-net:
+    external: true
+    name: tko-net

@@ -1,0 +1,74 @@
+package dto
+
+type PolygonRef struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+type PolygonItem struct {
+	ID                       int64    `json:"id"`
+	Name                     string   `json:"name"`
+	GpsLat                   *float64 `json:"gps_lat"`
+	GpsLng                   *float64 `json:"gps_lng"`
+	ContactName              *string  `json:"contact_name"`
+	ContactPhone             *string  `json:"contact_phone"`
+	IsActive                 bool     `json:"is_active"`
+	SortOrder                int      `json:"sort_order"`
+	TodayWeighingsCount      int64    `json:"today_weighings_count"`
+	TotalWeighingsCount      int64    `json:"total_weighings_count"`
+	LastWeighedAt            *string  `json:"last_weighed_at"`
+	WeighGateOnline          bool     `json:"weigh_gate_online"`
+	WeighGateCameraConnected bool     `json:"weigh_gate_camera_connected"`
+	WeighGateScaleConnected  bool     `json:"weigh_gate_scale_connected"`
+	WeighGateLastSeenAt      *string  `json:"weigh_gate_last_seen_at"`
+}
+
+type PolygonsListResponse struct {
+	Items             []PolygonItem `json:"items"`
+	WeighGatePassword string        `json:"weigh_gate_password"`
+}
+
+type PolygonDetailResponse struct {
+	Data PolygonItem `json:"data"`
+}
+
+type PolygonReorderEntry struct {
+	ID       int64
+	Position int
+}
+
+type Pagination struct {
+	CurrentPage  int   `json:"current_page"`
+	TotalPages   int   `json:"total_pages"`
+	TotalItems   int64 `json:"total_items"`
+	ItemsPerPage int   `json:"items_per_page"`
+}
+
+type WeighingVehicleRef struct {
+	ID            int64   `json:"id"`
+	LicenseNumber string  `json:"license_number"`
+	Model         *string `json:"model"`
+	Type          *string `json:"type"`
+	Status        string  `json:"status"`
+}
+
+type WeighingItem struct {
+	ID          int64               `json:"id"`
+	Polygon     *PolygonRef         `json:"polygon"`
+	Vehicle     *WeighingVehicleRef `json:"vehicle"`
+	Plate       string              `json:"plate"`
+	WeightKg  int                 `json:"weight_kg"`
+	WeighedAt *string             `json:"weighed_at"`
+	CreatedAt *string             `json:"created_at"`
+}
+
+type WeighingSummary struct {
+	TotalCount    int64 `json:"total_count"`
+	TotalWeightKg int64 `json:"total_weight_kg"`
+}
+
+type WeighingsListResponse struct {
+	Items      []WeighingItem  `json:"items"`
+	Summary    WeighingSummary `json:"summary"`
+	Pagination Pagination      `json:"pagination"`
+}

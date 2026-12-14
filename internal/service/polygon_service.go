@@ -1,0 +1,396 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"go_tko_service/internal/dto"
+	"go_tko_service/internal/helper"
+	"go_tko_service/internal/repository"
+)
+
+const (
+	weighGateOnlineTimeout = 180 * time.Second
+	defaultPageSize        = 25
+	maxPageSize            = 100
+)
+
+type polygonStore interface {
+	FindAll(ctx context.Context) ([]repository.Polygon, error)
+	FindByID(ctx context.Context, id int64) (*repository.Polygon, error)
+	Create(ctx context.Context, p *repository.Polygon) (*repository.Polygon, error)
+	Update(ctx context.Context, p *repository.Polygon) (*repository.Polygon, error)
+	Reorder(ctx context.Context, entries []dto.PolygonReorderEntry) error
+}
+
+type polygonWeighingStore interface {
+	GetPolygonStats(ctx context.Context, todayStartUTC time.Time) (map[int64]repository.PolygonWeighingStats, error)
+	GetSinglePolygonStats(ctx context.Context, polygonID int64, todayStartUTC time.Time) (repository.PolygonWeighingStats, error)
+	FindPage(ctx context.Context, page, limit int, f repository.WeighingFilters) (*repository.WeighingPage, error)
+	Delete(ctx context.Context, id int64) error
+}
+
+type PolygonService struct {
+	polygonRepo     polygonStore
+	weighingRepo    polygonWeighingStore
+	weighGateAPIKey string
+	clock           helper.Clock
+}
+
+func NewPolygonService(
+	polygonRepo polygonStore,
+	weighingRepo polygonWeighingStore,
+	weighGateAPIKey string,
+	clock helper.Clock,
+) *PolygonService {
+	return &PolygonService{
+		polygonRepo:     polygonRepo,
+		weighingRepo:    weighingRepo,
+		weighGateAPIKey: strings.TrimSpace(weighGateAPIKey),
+		clock:           clock,
+	}
+}
+
+func (s *PolygonService) List(ctx context.Context, isAdmin bool) (*dto.PolygonsListResponse, error) {
+	polygons, err := s.polygonRepo.FindAll(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	now := s.clock.Now()
+	todayStart := helper.TodayStartUTC(now)
+	stats, err := s.weighingRepo.GetPolygonStats(ctx, todayStart)
+	if err != nil {
+		return nil, err
+	}
+
+	items := make([]dto.PolygonItem, 0, len(polygons))
+	for _, p := range polygons {
+		items = append(items, presentPolygon(p, stats[p.ID], now))
+	}
+
+	password := ""
+	if isAdmin {
+		password = s.weighGateAPIKey
+	}
+
+	return &dto.PolygonsListResponse{
+		Items:             items,
+		WeighGatePassword: password,
+	}, nil
+}
+
+func (s *PolygonService) Create(ctx context.Context, body map[string]any) (*dto.PolygonItem, error) {
+	rawName, ok := body["name"].(string)
+	if !ok {
+		return nil, dto.BadRequest(dto.ErrPolygonNameRequired)
+	}
+	name := helper.TruncateRunes(strings.TrimSpace(rawName), 255)
+	if name == "" {
+		return nil, dto.BadRequest(dto.ErrPolygonNameRequired)
+	}
+
+	lat, ok := helper.ParseGPSCoord(body["gps_lat"])
+	if !ok {
+		return nil, dto.BadRequest(dto.ErrPolygonInvalidCoordinates)
+	}
+	lng, ok := helper.ParseGPSCoord(body["gps_lng"])
+	if !ok {
+		return nil, dto.BadRequest(dto.ErrPolygonInvalidCoordinates)
+	}
+	if !helper.ValidateGPSPair(lat, lng) {
+		return nil, dto.BadRequest(dto.ErrPolygonInvalidCoordinates)
+	}
+
+	isActive := true
+	if rawActive, exists := body["is_active"]; exists {
+		isActive = helper.ParseBoolFlexible(rawActive, true)
+	}
+
+	p := &repository.Polygon{
+		Name:         name,
+		GpsLat:       lat,
+		GpsLng:       lng,
+		ContactName:  optionalTrimmedString(body["contact_name"], 255),
+		ContactPhone: optionalTrimmedString(body["contact_phone"], 64),
+		IsActive:     isActive,
+	}
+
+	created, err := s.polygonRepo.Create(ctx, p)
+	if errors.Is(err, repository.ErrUniqueViolation) {
+		return nil, dto.Conflict(dto.ErrPolygonNameExists)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	item := presentPolygon(*created, repository.PolygonWeighingStats{}, s.clock.Now())
+	return &item, nil
+}
+
+func (s *PolygonService) Update(ctx context.Context, id int64, body map[string]any) (*dto.PolygonItem, error) {
+	if id <= 0 {
+		return nil, dto.NotFound(dto.ErrPolygonNotFound)
+	}
+	existing, err := s.polygonRepo.FindByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if existing == nil {
+		return nil, dto.NotFound(dto.ErrPolygonNotFound)
+	}
+	if len(body) == 0 {
+		return nil, dto.BadRequest(dto.ErrUpdateFieldsRequired)
+	}
+
+	if rawName, exists := body["name"]; exists {
+		str, ok := rawName.(string)
+		if !ok {
+			return nil, dto.BadRequest(dto.ErrPolygonNameRequired)
+		}
+		name := helper.TruncateRunes(strings.TrimSpace(str), 255)
+		if name == "" {
+			return nil, dto.BadRequest(dto.ErrPolygonNameRequired)
+		}
+		existing.Name = name
+	}
+
+	if rawLat, exists := body["gps_lat"]; exists {
+		lat, ok := helper.ParseGPSCoord(rawLat)
+		if !ok {
+			return nil, dto.BadRequest(dto.ErrPolygonInvalidCoordinates)
+		}
+		existing.GpsLat = lat
+	}
+
+	if rawLng, exists := body["gps_lng"]; exists {
+		lng, ok := helper.ParseGPSCoord(rawLng)
+		if !ok {
+			return nil, dto.BadRequest(dto.ErrPolygonInvalidCoordinates)
+		}
+		existing.GpsLng = lng
+	}
+
+	if !helper.ValidateGPSPair(existing.GpsLat, existing.GpsLng) {
+		return nil, dto.BadRequest(dto.ErrPolygonInvalidCoordinates)
+	}
+
+	if rawContact, exists := body["contact_name"]; exists {
+		existing.ContactName = optionalTrimmedString(rawContact, 255)
+	}
+	if rawPhone, exists := body["contact_phone"]; exists {
+		existing.ContactPhone = optionalTrimmedString(rawPhone, 64)
+	}
+	if rawActive, exists := body["is_active"]; exists {
+		existing.IsActive = helper.ParseBoolFlexible(rawActive, existing.IsActive)
+	}
+
+	updated, err := s.polygonRepo.Update(ctx, existing)
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil, dto.NotFound(dto.ErrPolygonNotFound)
+	}
+	if errors.Is(err, repository.ErrUniqueViolation) {
+		return nil, dto.Conflict(dto.ErrPolygonNameExists)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	now := s.clock.Now()
+	st, err := s.weighingRepo.GetSinglePolygonStats(ctx, updated.ID, helper.TodayStartUTC(now))
+	if err != nil {
+		return nil, err
+	}
+
+	item := presentPolygon(*updated, st, now)
+	return &item, nil
+}
+
+func (s *PolygonService) Reorder(ctx context.Context, body map[string]any) error {
+	rawOrder, ok := body["order"].([]any)
+	if !ok || len(rawOrder) == 0 {
+		return dto.BadRequest(dto.ErrPolygonReorderInvalid)
+	}
+
+	entries := make([]dto.PolygonReorderEntry, 0, len(rawOrder))
+	seen := make(map[int64]struct{}, len(rawOrder))
+
+	for _, rawEntry := range rawOrder {
+		entryMap, ok := rawEntry.(map[string]any)
+		if !ok {
+			return dto.BadRequest(dto.ErrPolygonReorderInvalid)
+		}
+		id, ok := helper.ParsePositiveInt64(entryMap["id"])
+		if !ok {
+			return dto.BadRequest(dto.ErrPolygonReorderInvalid)
+		}
+		if _, dup := seen[id]; dup {
+			return dto.BadRequest(dto.ErrPolygonReorderInvalid)
+		}
+		pos, ok := helper.ParseNonNegativeInt(entryMap["position"])
+		if !ok {
+			return dto.BadRequest(dto.ErrPolygonReorderInvalid)
+		}
+		seen[id] = struct{}{}
+		entries = append(entries, dto.PolygonReorderEntry{ID: id, Position: pos})
+	}
+
+	return s.polygonRepo.Reorder(ctx, entries)
+}
+
+func (s *PolygonService) ListWeighings(
+	ctx context.Context,
+	page, pageSize int,
+	polygonIDRaw, dateFromRaw, dateToRaw, plateRaw, hasVehicleRaw string,
+) (*dto.WeighingsListResponse, error) {
+	if page < 1 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = defaultPageSize
+	}
+	if pageSize > maxPageSize {
+		pageSize = maxPageSize
+	}
+
+	var filters repository.WeighingFilters
+	if id, ok := helper.ParsePositiveInt64(strings.TrimSpace(polygonIDRaw)); ok {
+		filters.PolygonID = &id
+	}
+
+	if sFrom := strings.TrimSpace(dateFromRaw); sFrom != "" {
+		parsed, ok := helper.ParseStrictDate(sFrom, time.UTC)
+		if !ok {
+			return nil, dto.BadRequest(dto.ErrWeighingInvalidDate)
+		}
+		utc := parsed.UTC()
+		filters.DateFromUTC = &utc
+	}
+
+	if sTo := strings.TrimSpace(dateToRaw); sTo != "" {
+		parsed, ok := helper.ParseStrictDate(sTo, time.UTC)
+		if !ok {
+			return nil, dto.BadRequest(dto.ErrWeighingInvalidDate)
+		}
+		nextDayUTC := parsed.AddDate(0, 0, 1).UTC()
+		filters.DateToExclusiveUTC = &nextDayUTC
+	}
+
+	switch strings.ToLower(strings.TrimSpace(hasVehicleRaw)) {
+	case "1", "true":
+		b := true
+		filters.HasVehicle = &b
+	case "0", "false":
+		b := false
+		filters.HasVehicle = &b
+	}
+
+	filters.Plate = strings.TrimSpace(plateRaw)
+
+	res, err := s.weighingRepo.FindPage(ctx, page, pageSize, filters)
+	if err != nil {
+		return nil, err
+	}
+
+	items := make([]dto.WeighingItem, 0, len(res.Items))
+	for _, row := range res.Items {
+		var vehicleRef *dto.WeighingVehicleRef
+		if row.VehicleID != nil {
+			license := ""
+			if row.VehicleLicenseNumber != nil {
+				license = *row.VehicleLicenseNumber
+			}
+			status := ""
+			if row.VehicleStatus != nil {
+				status = *row.VehicleStatus
+			}
+			vehicleRef = &dto.WeighingVehicleRef{
+				ID:            *row.VehicleID,
+				LicenseNumber: license,
+				Model:         row.VehicleModel,
+				Type:          row.VehicleType,
+				Status:        status,
+			}
+		}
+
+		weighedAt := row.WeighedAt
+		createdAt := row.CreatedAt
+		items = append(items, dto.WeighingItem{
+			ID: row.ID,
+			Polygon: &dto.PolygonRef{
+				ID:   row.PolygonID,
+				Name: row.PolygonName,
+			},
+			Vehicle:   vehicleRef,
+			Plate:     row.Plate,
+			WeightKg:  row.WeightKg,
+			WeighedAt: helper.FormatUTCTime(&weighedAt),
+			CreatedAt: helper.FormatUTCTime(&createdAt),
+		})
+	}
+
+	return &dto.WeighingsListResponse{
+		Items: items,
+		Summary: dto.WeighingSummary{
+			TotalCount:    res.Total,
+			TotalWeightKg: res.TotalWeightKg,
+		},
+		Pagination: dto.Pagination{
+			CurrentPage:  res.Page,
+			TotalPages:   res.TotalPages,
+			TotalItems:   res.Total,
+			ItemsPerPage: res.Limit,
+		},
+	}, nil
+}
+
+func (s *PolygonService) DeleteWeighing(ctx context.Context, id int64) error {
+	if id <= 0 {
+		return dto.NotFound(dto.ErrWeighingNotFound)
+	}
+	if err := s.weighingRepo.Delete(ctx, id); err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			return dto.NotFound(dto.ErrWeighingNotFound)
+		}
+		return err
+	}
+	return nil
+}
+
+func presentPolygon(p repository.Polygon, st repository.PolygonWeighingStats, now time.Time) dto.PolygonItem {
+	isFresh := p.WeighGateLastSeenAt != nil && now.Sub(*p.WeighGateLastSeenAt) <= weighGateOnlineTimeout
+	isOnline := p.WeighGateOnline && isFresh
+
+	return dto.PolygonItem{
+		ID:                       p.ID,
+		Name:                     p.Name,
+		GpsLat:                   p.GpsLat,
+		GpsLng:                   p.GpsLng,
+		ContactName:              p.ContactName,
+		ContactPhone:             p.ContactPhone,
+		IsActive:                 p.IsActive,
+		SortOrder:                p.SortOrder,
+		TodayWeighingsCount:      st.TodayCount,
+		TotalWeighingsCount:      st.TotalCount,
+		LastWeighedAt:            helper.FormatUTCTime(st.LastWeighedAt),
+		WeighGateOnline:          isOnline,
+		WeighGateCameraConnected: isOnline && p.WeighGateCameraConnected,
+		WeighGateScaleConnected:  isOnline && p.WeighGateScaleConnected,
+		WeighGateLastSeenAt:      helper.FormatUTCTime(p.WeighGateLastSeenAt),
+	}
+}
+
+func optionalTrimmedString(raw any, maxRunes int) *string {
+	str, ok := raw.(string)
+	if !ok {
+		return nil
+	}
+	trimmed := strings.TrimSpace(str)
+	if trimmed == "" {
+		return nil
+	}
+	trimmed = helper.TruncateRunes(trimmed, maxRunes)
+	return &trimmed
+}

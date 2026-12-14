@@ -1,0 +1,97 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"go_tko_service/internal/client"
+	"go_tko_service/internal/config"
+	"go_tko_service/internal/handler"
+	"go_tko_service/internal/middleware"
+	"go_tko_service/internal/repository"
+	"go_tko_service/internal/service"
+)
+
+type App struct {
+	router *chi.Mux
+	cfg    *config.Config
+}
+
+func NewApp(cfg *config.Config, db *pgxpool.Pool) (*App, error) {
+	authMw, err := middleware.NewAuthMiddleware(cfg.JWTPublicKeyPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to init auth middleware: %w", err)
+	}
+
+	polygonRepo := repository.NewPolygonRepository(db)
+	weighingRepo := repository.NewWeighingRepository(db)
+	orgRepo := repository.NewOrganizationRepository(db)
+	vehicleRepo := repository.NewVehicleRepository(db)
+	analyticsRepo := repository.NewAnalyticsRepository(db)
+
+	dirClient := client.NewHTTPDirectoryClient(cfg.DirectoryURL, cfg.DirectoryServiceToken)
+
+	weighGateSvc := service.NewWeighGateService(polygonRepo, vehicleRepo, weighingRepo, cfg.Clock)
+	polygonSvc := service.NewPolygonService(polygonRepo, weighingRepo, cfg.WeighGateAPIKey, cfg.Clock)
+	orgSvc := service.NewOrganizationService(orgRepo, dirClient, cfg.Clock)
+	vehicleSvc := service.NewVehicleService(vehicleRepo, polygonRepo, orgRepo, dirClient, cfg.Clock)
+	analyticsSvc := service.NewAnalyticsService(polygonRepo, analyticsRepo, cfg.Clock)
+
+	r := SetupRouter(Handlers{
+		Health:       handler.NewHealthHandler(db),
+		WeighGate:    handler.NewWeighGateHandler(weighGateSvc),
+		Polygon:      handler.NewPolygonHandler(polygonSvc),
+		Organization: handler.NewOrganizationHandler(orgSvc),
+		Vehicle:      handler.NewVehicleHandler(vehicleSvc),
+		Analytics:    handler.NewAnalyticsHandler(analyticsSvc),
+	}, authMw, cfg.WeighGateAPIKey)
+
+	return &App{
+		router: r,
+		cfg:    cfg,
+	}, nil
+}
+
+func (a *App) Run() error {
+	addr := fmt.Sprintf(":%s", a.cfg.Port)
+	srv := &http.Server{
+		Addr:         addr,
+		Handler:      a.router,
+		ReadTimeout:  15 * time.Second,
+		WriteTimeout: 35 * time.Second,
+		IdleTimeout:  120 * time.Second,
+	}
+
+	go func() {
+		slog.Info("TKO service starting", "port", a.cfg.Port)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			slog.Error("Ошибка старта HTTP-сервера", "error", err)
+			os.Exit(1)
+		}
+	}()
+
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	<-quit
+
+	slog.Info("Shutting down TKO service...")
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		slog.Error("Server forced to shutdown", "error", err)
+	}
+
+	slog.Info("TKO service exited properly")
+	return nil
+}

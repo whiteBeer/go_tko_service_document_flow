@@ -1,0 +1,100 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"go_tko_service/internal/dto"
+	"go_tko_service/internal/repository"
+)
+
+func TestWeighGateServiceRecordWeighing(t *testing.T) {
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	matchedVehicle := int64(77)
+
+	pRepo := &mockPolygonRepo{
+		byID: map[int64]*repository.Polygon{1: {ID: 1, Name: "П1", IsActive: true}},
+	}
+	vRepo := &mockVehicleRepo{plateMatchID: &matchedVehicle}
+	wRepo := &mockWeighingRepo{createdID: 555}
+	svc := NewWeighGateService(pRepo, vRepo, wRepo, fixedClock{now: now})
+
+	t.Run("creates weighing with truncated timestamp and matched vehicle", func(t *testing.T) {
+		status, resp, err := svc.RecordWeighing(context.Background(), "1", map[string]any{
+			"plate":     "т 337-ех 180",
+			"weightKg":  json.Number("18420"),
+			"weighedAt": "2026-12-11T11:15:59.987+03:00",
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if status != 201 || !resp.OK || resp.Duplicate || resp.ID == nil || *resp.ID != 555 {
+			t.Fatalf("unexpected response: status=%d resp=%+v", status, resp)
+		}
+		if wRepo.createdRow.plate != "Т337ЕХ180" || wRepo.createdRow.vehicleID == nil || *wRepo.createdRow.vehicleID != 77 {
+			t.Fatalf("unexpected createdRow: %+v", wRepo.createdRow)
+		}
+		wantAt := time.Date(2026, 12, 11, 8, 15, 59, 0, time.UTC)
+		if !wRepo.createdRow.weighedAt.Equal(wantAt) {
+			t.Fatalf("weighedAt = %s, want %s", wRepo.createdRow.weighedAt, wantAt)
+		}
+	})
+
+	t.Run("duplicate returns 200 with existing id", func(t *testing.T) {
+		wRepo.dupFound = true
+		wRepo.dupID = 555
+		defer func() { wRepo.dupFound = false }()
+
+		status, resp, err := svc.RecordWeighing(context.Background(), "1", map[string]any{
+			"plate":     "Т337ЕХ180",
+			"weightKg":  18420,
+			"weighedAt": "2026-12-11T08:15:59Z",
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if status != 200 || !resp.Duplicate || resp.ID == nil || *resp.ID != 555 {
+			t.Fatalf("unexpected dup response: status=%d resp=%+v", status, resp)
+		}
+	})
+
+	t.Run("invalid payload returns 422", func(t *testing.T) {
+		_, _, err := svc.RecordWeighing(context.Background(), "1", map[string]any{
+			"plate":     "Т337ЕХ180",
+			"weightKg":  0,
+			"weighedAt": "2026-12-11T08:15:59Z",
+		})
+		assertAPIError(t, err, 422, dto.ErrWeighGateInvalidPayload)
+
+		_, _, err = svc.RecordWeighing(context.Background(), "1", map[string]any{
+			"plate":     "Т337ЕХ180",
+			"weightKg":  1000,
+			"weighedAt": "not-a-date",
+		})
+		assertAPIError(t, err, 422, dto.ErrWeighGateInvalidPayload)
+	})
+
+	t.Run("missing or unknown polygon", func(t *testing.T) {
+		_, _, err := svc.RecordWeighing(context.Background(), "", map[string]any{})
+		assertAPIError(t, err, 400, dto.ErrWeighGatePolygonRequired)
+
+		_, _, err = svc.RecordWeighing(context.Background(), "999", map[string]any{})
+		assertAPIError(t, err, 404, dto.ErrPolygonNotFound)
+	})
+
+	t.Run("heartbeat updates online, camera and scale", func(t *testing.T) {
+		err := svc.Heartbeat(context.Background(), "1", map[string]any{
+			"online":          false,
+			"cameraConnected": true,
+			"scaleConnected":  true,
+		})
+		if err != nil {
+			t.Fatalf("Heartbeat error: %v", err)
+		}
+		if !pRepo.hbCalled || pRepo.hbOnline || pRepo.hbCamera || pRepo.hbScale {
+			t.Fatalf("when online=false, camera and scale must be false: online=%v cam=%v scale=%v", pRepo.hbOnline, pRepo.hbCamera, pRepo.hbScale)
+		}
+	})
+}

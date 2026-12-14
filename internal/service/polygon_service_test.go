@@ -1,0 +1,293 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"go_tko_service/internal/dto"
+	"go_tko_service/internal/repository"
+)
+
+type fixedClock struct{ now time.Time }
+
+func (c fixedClock) Now() time.Time { return c.now }
+
+type mockPolygonRepo struct {
+	polygons   []repository.Polygon
+	byID       map[int64]*repository.Polygon
+	createErr  error
+	updateErr  error
+	reordered  []dto.PolygonReorderEntry
+	hbCalled   bool
+	hbOnline   bool
+	hbCamera   bool
+	hbScale    bool
+	hbSeenAt   time.Time
+}
+
+func (m *mockPolygonRepo) FindAll(context.Context) ([]repository.Polygon, error) {
+	return m.polygons, nil
+}
+func (m *mockPolygonRepo) FindActive(context.Context) ([]repository.Polygon, error) {
+	var out []repository.Polygon
+	for _, p := range m.polygons {
+		if p.IsActive {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+func (m *mockPolygonRepo) FindByID(_ context.Context, id int64) (*repository.Polygon, error) {
+	if p, ok := m.byID[id]; ok {
+		cp := *p
+		return &cp, nil
+	}
+	return nil, nil
+}
+func (m *mockPolygonRepo) CountByIDs(_ context.Context, ids []int64) (int, error) {
+	cnt := 0
+	for _, id := range ids {
+		if _, ok := m.byID[id]; ok {
+			cnt++
+		}
+	}
+	return cnt, nil
+}
+func (m *mockPolygonRepo) Create(_ context.Context, p *repository.Polygon) (*repository.Polygon, error) {
+	if m.createErr != nil {
+		return nil, m.createErr
+	}
+	cp := *p
+	cp.ID = 100
+	cp.SortOrder = len(m.polygons) + 1
+	return &cp, nil
+}
+func (m *mockPolygonRepo) Update(_ context.Context, p *repository.Polygon) (*repository.Polygon, error) {
+	if m.updateErr != nil {
+		return nil, m.updateErr
+	}
+	cp := *p
+	return &cp, nil
+}
+func (m *mockPolygonRepo) Reorder(_ context.Context, entries []dto.PolygonReorderEntry) error {
+	m.reordered = entries
+	return nil
+}
+func (m *mockPolygonRepo) UpdateWeighGateHeartbeat(_ context.Context, _ int64, online, cam, scale bool, seenAt time.Time) error {
+	m.hbCalled = true
+	m.hbOnline = online
+	m.hbCamera = cam
+	m.hbScale = scale
+	m.hbSeenAt = seenAt
+	return nil
+}
+
+type mockWeighingRepo struct {
+	stats       map[int64]repository.PolygonWeighingStats
+	lastFilters repository.WeighingFilters
+	deleteErr   error
+	dupID       int64
+	dupFound    bool
+	createdID   int64
+	createErr   error
+	createdRow  struct {
+		polygonID int64
+		vehicleID *int64
+		plate     string
+		weightKg  int
+		weighedAt time.Time
+	}
+}
+
+func (m *mockWeighingRepo) GetPolygonStats(context.Context, time.Time) (map[int64]repository.PolygonWeighingStats, error) {
+	return m.stats, nil
+}
+func (m *mockWeighingRepo) GetSinglePolygonStats(_ context.Context, pid int64, _ time.Time) (repository.PolygonWeighingStats, error) {
+	return m.stats[pid], nil
+}
+func (m *mockWeighingRepo) FindPage(_ context.Context, page, limit int, f repository.WeighingFilters) (*repository.WeighingPage, error) {
+	m.lastFilters = f
+	return &repository.WeighingPage{
+		Items:      []repository.WeighingRow{},
+		Page:       page,
+		Limit:      limit,
+		TotalPages: 1,
+	}, nil
+}
+func (m *mockWeighingRepo) Delete(context.Context, int64) error {
+	return m.deleteErr
+}
+func (m *mockWeighingRepo) FindDuplicateID(context.Context, int64, string, int, time.Time) (int64, bool, error) {
+	return m.dupID, m.dupFound, nil
+}
+func (m *mockWeighingRepo) CreateAndMarkOnline(
+	_ context.Context,
+	polygonID int64,
+	vehicleID *int64,
+	plate string,
+	weightKg int,
+	weighedAtUTC time.Time,
+	_ time.Time,
+) (int64, error) {
+	if m.createErr != nil {
+		return 0, m.createErr
+	}
+	m.createdRow.polygonID = polygonID
+	m.createdRow.vehicleID = vehicleID
+	m.createdRow.plate = plate
+	m.createdRow.weightKg = weightKg
+	m.createdRow.weighedAt = weighedAtUTC
+	return m.createdID, nil
+}
+
+func TestPolygonServiceListOnlineTimeoutAndPasswordVisibility(t *testing.T) {
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	fresh := now.Add(-180 * time.Second)
+	stale := now.Add(-181 * time.Second)
+
+	pRepo := &mockPolygonRepo{
+		polygons: []repository.Polygon{
+			{ID: 1, Name: "Fresh", IsActive: true, WeighGateOnline: true, WeighGateCameraConnected: true, WeighGateScaleConnected: true, WeighGateLastSeenAt: &fresh},
+			{ID: 2, Name: "Stale", IsActive: true, WeighGateOnline: true, WeighGateCameraConnected: true, WeighGateScaleConnected: true, WeighGateLastSeenAt: &stale},
+		},
+	}
+	wRepo := &mockWeighingRepo{
+		stats: map[int64]repository.PolygonWeighingStats{
+			1: {TodayCount: 5, TotalCount: 100},
+		},
+	}
+	svc := NewPolygonService(pRepo, wRepo, "  secret-key  ", fixedClock{now: now})
+
+	// Non-admin не получает weigh_gate_password
+	respNonAdmin, err := svc.List(context.Background(), false)
+	if err != nil {
+		t.Fatalf("List non-admin error: %v", err)
+	}
+	if respNonAdmin.WeighGatePassword != "" {
+		t.Fatalf("non-admin received password %q, want empty", respNonAdmin.WeighGatePassword)
+	}
+
+	// Admin получает обрезанный пароль
+	respAdmin, err := svc.List(context.Background(), true)
+	if err != nil {
+		t.Fatalf("List admin error: %v", err)
+	}
+	if respAdmin.WeighGatePassword != "secret-key" {
+		t.Fatalf("admin password = %q, want secret-key", respAdmin.WeighGatePassword)
+	}
+
+	// Проверка 180s таймаута
+	if !respAdmin.Items[0].WeighGateOnline || !respAdmin.Items[0].WeighGateCameraConnected || !respAdmin.Items[0].WeighGateScaleConnected {
+		t.Fatalf("polygon 1 (180s) should be online with camera & scale: %+v", respAdmin.Items[0])
+	}
+	if respAdmin.Items[1].WeighGateOnline || respAdmin.Items[1].WeighGateCameraConnected || respAdmin.Items[1].WeighGateScaleConnected {
+		t.Fatalf("polygon 2 (181s) should be offline: %+v", respAdmin.Items[1])
+	}
+}
+
+func TestPolygonServiceCreateUpdateAndReorderValidation(t *testing.T) {
+	lat := 48.0
+	lng := 37.8
+	pRepo := &mockPolygonRepo{
+		byID: map[int64]*repository.Polygon{
+			1: {ID: 1, Name: "Старый", GpsLat: &lat, GpsLng: &lng, IsActive: true},
+		},
+	}
+	wRepo := &mockWeighingRepo{stats: map[int64]repository.PolygonWeighingStats{}}
+	svc := NewPolygonService(pRepo, wRepo, "", fixedClock{now: time.Now().UTC()})
+
+	t.Run("create requires name", func(t *testing.T) {
+		_, err := svc.Create(context.Background(), map[string]any{"name": "   "})
+		assertAPIError(t, err, 400, dto.ErrPolygonNameRequired)
+	})
+
+	t.Run("create rejects half coordinates", func(t *testing.T) {
+		_, err := svc.Create(context.Background(), map[string]any{"name": "Новый", "gps_lat": "48,1"})
+		assertAPIError(t, err, 400, dto.ErrPolygonInvalidCoordinates)
+	})
+
+	t.Run("create duplicate name -> 409", func(t *testing.T) {
+		pRepo.createErr = repository.ErrUniqueViolation
+		defer func() { pRepo.createErr = nil }()
+		_, err := svc.Create(context.Background(), map[string]any{"name": "Дубль"})
+		assertAPIError(t, err, 409, dto.ErrPolygonNameExists)
+	})
+
+	t.Run("patch empty body -> 400 update_fields_required", func(t *testing.T) {
+		_, err := svc.Update(context.Background(), 1, map[string]any{})
+		assertAPIError(t, err, 400, dto.ErrUpdateFieldsRequired)
+	})
+
+	t.Run("patch clearing only lng while lat remains -> 400 invalid coordinates", func(t *testing.T) {
+		_, err := svc.Update(context.Background(), 1, map[string]any{"gps_lng": nil})
+		assertAPIError(t, err, 400, dto.ErrPolygonInvalidCoordinates)
+	})
+
+	t.Run("reorder validation", func(t *testing.T) {
+		// Пустой массив
+		assertAPIError(t, svc.Reorder(context.Background(), map[string]any{"order": []any{}}), 400, dto.ErrPolygonReorderInvalid)
+		// Дубликат ID
+		assertAPIError(t, svc.Reorder(context.Background(), map[string]any{
+			"order": []any{
+				map[string]any{"id": 1, "position": 0},
+				map[string]any{"id": 1, "position": 1},
+			},
+		}), 400, dto.ErrPolygonReorderInvalid)
+		// Отрицательная позиция
+		assertAPIError(t, svc.Reorder(context.Background(), map[string]any{
+			"order": []any{map[string]any{"id": 1, "position": -1}},
+		}), 400, dto.ErrPolygonReorderInvalid)
+		// Валидный порядок
+		if err := svc.Reorder(context.Background(), map[string]any{
+			"order": []any{
+				map[string]any{"id": 2, "position": 0},
+				map[string]any{"id": 1, "position": 1},
+			},
+		}); err != nil {
+			t.Fatalf("expected valid reorder to succeed, got %v", err)
+		}
+		if len(pRepo.reordered) != 2 || pRepo.reordered[0].ID != 2 || pRepo.reordered[1].Position != 1 {
+			t.Fatalf("unexpected reordered slice: %+v", pRepo.reordered)
+		}
+	})
+
+	t.Run("list weighings converts dates to UTC bounds", func(t *testing.T) {
+		_, err := svc.ListWeighings(context.Background(), 1, 25, "", "2026-12-10", "2026-12-11", "", "")
+		if err != nil {
+			t.Fatalf("ListWeighings error: %v", err)
+		}
+		// 2026-12-10 00:00 UTC; 2026-12-11 inclusive -> < 2026-12-12 00:00 UTC
+		wantFrom := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+		wantTo := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+		if !wRepo.lastFilters.DateFromUTC.Equal(wantFrom) || !wRepo.lastFilters.DateToExclusiveUTC.Equal(wantTo) {
+			t.Fatalf("got bounds [%v, %v), want [%v, %v)", wRepo.lastFilters.DateFromUTC, wRepo.lastFilters.DateToExclusiveUTC, wantFrom, wantTo)
+		}
+
+		// Некорректная дата
+		_, err = svc.ListWeighings(context.Background(), 1, 25, "", "2026-02-30", "", "", "")
+		assertAPIError(t, err, 400, dto.ErrWeighingInvalidDate)
+
+		// Фильтр has_vehicle
+		_, err = svc.ListWeighings(context.Background(), 1, 25, "", "", "", "", "true")
+		if err != nil || wRepo.lastFilters.HasVehicle == nil || !*wRepo.lastFilters.HasVehicle {
+			t.Fatalf("expected HasVehicle=true, got err=%v val=%v", err, wRepo.lastFilters.HasVehicle)
+		}
+		_, err = svc.ListWeighings(context.Background(), 1, 25, "", "", "", "", "false")
+		if err != nil || wRepo.lastFilters.HasVehicle == nil || *wRepo.lastFilters.HasVehicle {
+			t.Fatalf("expected HasVehicle=false, got err=%v val=%v", err, wRepo.lastFilters.HasVehicle)
+		}
+	})
+}
+
+func assertAPIError(t *testing.T, err error, wantStatus int, wantCode string) {
+	t.Helper()
+	var apiErr *dto.APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("expected *dto.APIError(%d, %s), got %v", wantStatus, wantCode, err)
+	}
+	if apiErr.Status != wantStatus || apiErr.Code != wantCode {
+		t.Fatalf("got APIError(%d, %s), want (%d, %s)", apiErr.Status, apiErr.Code, wantStatus, wantCode)
+	}
+}
