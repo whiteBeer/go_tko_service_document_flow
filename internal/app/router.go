@@ -12,12 +12,13 @@ import (
 )
 
 type Handlers struct {
-	Health       *handler.HealthHandler
-	WeighGate    *handler.WeighGateHandler
-	Polygon      *handler.PolygonHandler
-	Organization *handler.OrganizationHandler
-	Vehicle      *handler.VehicleHandler
-	Analytics    *handler.AnalyticsHandler
+	Health           *handler.HealthHandler
+	WeighGate        *handler.WeighGateHandler
+	Polygon          *handler.PolygonHandler
+	Organization     *handler.OrganizationHandler
+	Vehicle          *handler.VehicleHandler
+	MachineryVehicle *handler.MachineryVehicleHandler
+	Analytics        *handler.AnalyticsHandler
 }
 
 func SetupRouter(h Handlers, authMw *middleware.AuthMiddleware, weighGateAPIKey string) *chi.Mux {
@@ -81,6 +82,17 @@ func SetupRouter(h Handlers, authMw *middleware.AuthMiddleware, weighGateAPIKey 
 			r.Delete("/spa/api/tko/polygons/vehicles/{id:[0-9]+}", h.Vehicle.Delete)
 		})
 
+		// Справочник видов техники для суточной аналитики ТКО
+		r.Group(func(r chi.Router) {
+			r.Use(middleware.RequireTko())
+
+			r.Get("/spa/api/tko/machinery-vehicles", h.MachineryVehicle.List)
+			r.Post("/spa/api/tko/machinery-vehicles", h.MachineryVehicle.Create)
+			r.Patch("/spa/api/tko/machinery-vehicles/{id:[0-9]+}", h.MachineryVehicle.Update)
+			r.Delete("/spa/api/tko/machinery-vehicles/{id:[0-9]+}", h.MachineryVehicle.Delete)
+			r.Put("/spa/api/tko/polygons/{id:[0-9]+}/default-machinery", h.MachineryVehicle.SetPolygonDefaults)
+		})
+
 		// Аналитика ТКО, заполнение и экспорт .xlsx
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.RequireTko())
@@ -89,8 +101,6 @@ func SetupRouter(h Handlers, authMw *middleware.AuthMiddleware, weighGateAPIKey 
 			r.Put("/spa/api/tko/analytics", h.Analytics.SaveWeek)
 			r.Get("/spa/api/tko/analytics/summary", h.Analytics.Summary)
 			r.Get("/spa/api/tko/analytics/week", h.Analytics.WeekSummary)
-			r.Get("/spa/api/tko/analytics/view/weeks", h.Analytics.ViewWeeks)
-			r.Get("/spa/api/tko/analytics/view/months", h.Analytics.ViewMonths)
 			r.Get("/spa/api/tko/analytics/export", h.Analytics.Export)
 			r.Get("/spa/api/tko/analytics/custom-period", h.Analytics.CustomPeriod)
 		})

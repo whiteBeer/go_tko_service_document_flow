@@ -13,17 +13,24 @@ import (
 )
 
 type mockAnalyticsRepo struct {
-	dailyRecords []repository.AnalyticsRecord
-	minDate      *string
-	maxDate      *string
-	weeklyAgg    []repository.AnalyticsAggRow
-	byBucket     map[string]repository.AnalyticsAggRow
-	savedDaysIn  []repository.DaySaveInput
-	savedReturn  int
+	dailyRecords    []repository.AnalyticsRecord
+	machineryWorks  []repository.MachineryWorkRecord
+	filledByPolygon map[int64]int
+	minDate         *string
+	maxDate         *string
+	weeklyAgg       []repository.AnalyticsAggRow
+	savedDaysIn     []repository.DaySaveInput
+	savedReturn     int
 }
 
 func (m *mockAnalyticsRepo) FindByPolygonAndDateRange(context.Context, int64, string, string) ([]repository.AnalyticsRecord, error) {
 	return m.dailyRecords, nil
+}
+func (m *mockAnalyticsRepo) FindMachineryWorksByPolygonAndDateRange(context.Context, int64, string, string) ([]repository.MachineryWorkRecord, error) {
+	return m.machineryWorks, nil
+}
+func (m *mockAnalyticsRepo) CountFilledDaysByPolygon(context.Context, string, string) (map[int64]int, error) {
+	return m.filledByPolygon, nil
 }
 func (m *mockAnalyticsRepo) FindMinMaxReportDates(context.Context) (*string, *string, error) {
 	return m.minDate, m.maxDate, nil
@@ -31,17 +38,32 @@ func (m *mockAnalyticsRepo) FindMinMaxReportDates(context.Context) (*string, *st
 func (m *mockAnalyticsRepo) AggregateWeeklyByPolygon(context.Context, string, string) ([]repository.AnalyticsAggRow, error) {
 	return m.weeklyAgg, nil
 }
-func (m *mockAnalyticsRepo) AggregateByPolygon(context.Context, int64, string, string, string) (map[string]repository.AnalyticsAggRow, error) {
-	return m.byBucket, nil
-}
 func (m *mockAnalyticsRepo) SaveDays(_ context.Context, _ int64, days []repository.DaySaveInput, _ int64, _ time.Time) (int, error) {
 	m.savedDaysIn = days
 	return m.savedReturn, nil
 }
 
-func strPtr(s string) *string    { return &s }
-func f64Ptr(v float64) *float64  { return &v }
-func int64Ptr(v int64) *int64    { return &v }
+type mockMachineryRepo struct {
+	defaultsByPolygon map[int64][]repository.MachineryVehicle
+	byID              map[int64]repository.MachineryVehicle
+}
+
+func (m *mockMachineryRepo) FindActiveDefaultsByPolygon(_ context.Context, polygonID int64) ([]repository.MachineryVehicle, error) {
+	return m.defaultsByPolygon[polygonID], nil
+}
+func (m *mockMachineryRepo) FindByIDs(_ context.Context, ids []int64) (map[int64]repository.MachineryVehicle, error) {
+	out := make(map[int64]repository.MachineryVehicle)
+	for _, id := range ids {
+		if v, ok := m.byID[id]; ok {
+			out[id] = v
+		}
+	}
+	return out, nil
+}
+
+func strPtr(s string) *string   { return &s }
+func f64Ptr(v float64) *float64 { return &v }
+func int64Ptr(v int64) *int64   { return &v }
 
 func TestAnalyticsServiceWeekGridAndTotals(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
@@ -49,50 +71,89 @@ func TestAnalyticsServiceWeekGridAndTotals(t *testing.T) {
 		polygons: []repository.Polygon{{ID: 1, Name: "Полигон А", IsActive: true}},
 		byID:     map[int64]*repository.Polygon{1: {ID: 1, Name: "Полигон А", IsActive: true}},
 	}
-	aRepo := &mockAnalyticsRepo{
-		dailyRecords: []repository.AnalyticsRecord{
-			{
-				PolygonID:           1,
-				ReportDate:          "2026-12-07",
-				GarbageTrucksVolume: strPtr("12.100"),
-				MachineryWork:       strPtr("Трактор: 8 ч"),
-			},
-			{
-				PolygonID:           1,
-				ReportDate:          "2026-12-08",
-				GarbageTrucksVolume: strPtr("12.200"),
-				MachineryWork:       strPtr("Бульдозер: 4 ч"),
-				Smoke:               strPtr("   "),
-			},
-		},
-	}
 
-	svc := NewAnalyticsService(pRepo, aRepo, fixedClock{now: now})
-	resp, err := svc.BuildWeekGrid(context.Background(), 0, "2026-12-09")
-	if err != nil {
-		t.Fatalf("BuildWeekGrid error: %v", err)
-	}
-	if resp.Week != "2026-12-07" || resp.PrevWeek != "2026-11-30" || resp.NextWeek != "2026-12-14" {
-		t.Fatalf("unexpected week bounds: %+v", resp)
-	}
-	if len(resp.Days) != 7 {
-		t.Fatalf("days len = %d, want 7", len(resp.Days))
-	}
-	if resp.Days[0].Values["garbage_trucks_volume"] != "12.1" {
-		t.Fatalf("day 0 value = %q, want 12.1", resp.Days[0].Values["garbage_trucks_volume"])
-	}
-	if resp.Totals["garbage_trucks_volume"] != "24.3" {
-		t.Fatalf("totals garbage_trucks_volume = %q, want 24.3", resp.Totals["garbage_trucks_volume"])
-	}
-	if resp.Totals["containers_volume"] != "0" {
-		t.Fatalf("empty num metric total = %q, want 0", resp.Totals["containers_volume"])
-	}
-	if resp.Totals["machinery_work"] != "2" {
-		t.Fatalf("machinery_work total = %q, want 2", resp.Totals["machinery_work"])
-	}
-	if resp.Totals["smoke"] != "0" {
-		t.Fatalf("whitespace-only smoke total = %q, want 0", resp.Totals["smoke"])
-	}
+	t.Run("week without saved machinery falls back to polygon defaults", func(t *testing.T) {
+		aRepo := &mockAnalyticsRepo{
+			filledByPolygon: map[int64]int{1: 2},
+			dailyRecords: []repository.AnalyticsRecord{
+				{
+					PolygonID:           1,
+					ReportDate:          "2026-12-07",
+					GarbageTrucksVolume: strPtr("12.100"),
+					Smoke:               strPtr("Склон"),
+				},
+				{
+					PolygonID:           1,
+					ReportDate:          "2026-12-08",
+					GarbageTrucksVolume: strPtr("12.200"),
+					Smoke:               strPtr("   "),
+				},
+			},
+		}
+		mRepo := &mockMachineryRepo{
+			defaultsByPolygon: map[int64][]repository.MachineryVehicle{
+				1: {{ID: 10, Name: "Бульдозер", IsActive: true, SortOrder: 1}},
+			},
+		}
+
+		svc := NewAnalyticsService(pRepo, aRepo, mRepo, fixedClock{now: now})
+		resp, err := svc.BuildWeekGrid(context.Background(), 0, "2026-12-09")
+		if err != nil {
+			t.Fatalf("BuildWeekGrid error: %v", err)
+		}
+		if resp.Week != "2026-12-07" || resp.PrevWeek != "2026-11-30" || resp.NextWeek != "2026-12-14" {
+			t.Fatalf("unexpected week bounds: %+v", resp)
+		}
+		if len(resp.Days) != 7 {
+			t.Fatalf("days len = %d, want 7", len(resp.Days))
+		}
+		if len(resp.Metrics) != 12 {
+			t.Fatalf("metrics len = %d, want 12 (without machinery_work)", len(resp.Metrics))
+		}
+		if len(resp.MachineryRows) != 1 || resp.MachineryRows[0].ID != 10 {
+			t.Fatalf("expected prototype machinery row 10, got %+v", resp.MachineryRows)
+		}
+		if len(resp.Polygons) != 1 || resp.Polygons[0].FilledDays != 2 {
+			t.Fatalf("expected polygon 1 filledDays=2, got %+v", resp.Polygons)
+		}
+		if resp.Days[0].Values["garbage_trucks_volume"] != "12.1" {
+			t.Fatalf("day 0 value = %q, want 12.1", resp.Days[0].Values["garbage_trucks_volume"])
+		}
+		if resp.Totals["garbage_trucks_volume"] != "24.3" {
+			t.Fatalf("totals garbage_trucks_volume = %q, want 24.3", resp.Totals["garbage_trucks_volume"])
+		}
+		if resp.Totals["containers_volume"] != "0" {
+			t.Fatalf("empty num metric total = %q, want 0", resp.Totals["containers_volume"])
+		}
+		if resp.Totals["smoke"] != "1" {
+			t.Fatalf("smoke total = %q, want 1", resp.Totals["smoke"])
+		}
+	})
+
+	t.Run("week with saved machinery returns saved order and ignores prototypes", func(t *testing.T) {
+		aRepo := &mockAnalyticsRepo{
+			machineryWorks: []repository.MachineryWorkRecord{
+				{ReportDate: "2026-12-07", VehicleID: 2, VehicleName: "Трактор", IsActive: true, WorkSort: 1, Hours: "4.500"},
+				{ReportDate: "2026-12-08", VehicleID: 5, VehicleName: "Погрузчик", IsActive: false, WorkSort: 0, Hours: "8.000"},
+			},
+		}
+		mRepo := &mockMachineryRepo{
+			defaultsByPolygon: map[int64][]repository.MachineryVehicle{
+				1: {{ID: 10, Name: "Бульдозер", IsActive: true}},
+			},
+		}
+		svc := NewAnalyticsService(pRepo, aRepo, mRepo, fixedClock{now: now})
+		resp, err := svc.BuildWeekGrid(context.Background(), 1, "2026-12-07")
+		if err != nil {
+			t.Fatalf("BuildWeekGrid error: %v", err)
+		}
+		if len(resp.MachineryRows) != 2 || resp.MachineryRows[0].ID != 5 || resp.MachineryRows[1].ID != 2 {
+			t.Fatalf("unexpected machinery rows order: %+v", resp.MachineryRows)
+		}
+		if resp.Days[0].MachineryValues["2"] != "4.5" || resp.Days[1].MachineryValues["5"] != "8" {
+			t.Fatalf("unexpected machinery values: d0=%+v d1=%+v", resp.Days[0].MachineryValues, resp.Days[1].MachineryValues)
+		}
+	})
 }
 
 func TestAnalyticsServiceSaveWeekValidation(t *testing.T) {
@@ -100,7 +161,13 @@ func TestAnalyticsServiceSaveWeekValidation(t *testing.T) {
 		byID: map[int64]*repository.Polygon{1: {ID: 1, Name: "П1", IsActive: true}},
 	}
 	aRepo := &mockAnalyticsRepo{savedReturn: 1}
-	svc := NewAnalyticsService(pRepo, aRepo, fixedClock{now: time.Now().UTC()})
+	mRepo := &mockMachineryRepo{
+		byID: map[int64]repository.MachineryVehicle{
+			2: {ID: 2, Name: "Трактор", IsActive: true},
+			5: {ID: 5, Name: "Погрузчик", IsActive: true},
+		},
+	}
+	svc := NewAnalyticsService(pRepo, aRepo, mRepo, fixedClock{now: time.Now().UTC()})
 
 	t.Run("empty days -> 400 tko_empty_payload", func(t *testing.T) {
 		_, err := svc.SaveWeek(context.Background(), map[string]any{"polygon_id": 1, "days": map[string]any{}}, 5)
@@ -141,18 +208,36 @@ func TestAnalyticsServiceSaveWeekValidation(t *testing.T) {
 		}
 	})
 
-	t.Run("valid payload with spaces, NBSP and comma", func(t *testing.T) {
+	t.Run("unknown machinery vehicle -> 400 tko_invalid_machinery_vehicle", func(t *testing.T) {
+		_, err := svc.SaveWeek(context.Background(), map[string]any{
+			"polygon_id": 1,
+			"days":       map[string]any{"2026-12-07": map[string]any{}},
+			"machinery_works": map[string]any{
+				"2026-12-07": map[string]any{"999": "4"},
+			},
+		}, 5)
+		assertAPIError(t, err, 400, dto.ErrTkoInvalidMachineryVehicle)
+	})
+
+	t.Run("valid payload with machinery sum, order, spaces and empty day", func(t *testing.T) {
 		resp, err := svc.SaveWeek(context.Background(), map[string]any{
 			"polygon_id": 1,
 			"days": map[string]any{
 				"2026-12-07": map[string]any{
 					"garbage_trucks_volume": "1\u00a0234,5",
-					"machinery_work":        "  Трактор: 8 ч  ",
+					"smoke":                 "  Склон  ",
 				},
 				"2026-12-08": map[string]any{
 					"garbage_trucks_volume": "   ",
 				},
+				"2026-12-09": map[string]any{},
 			},
+			"machinery_works": map[string]any{
+				"2026-12-07": map[string]any{"2": "4,25", "5": "8.5"},
+				"2026-12-08": map[string]any{"2": "   "},
+				"2026-12-09": map[string]any{"5": "0"},
+			},
+			"machinery_order": []any{5, 2},
 		}, 5)
 		if err != nil {
 			t.Fatalf("SaveWeek error: %v", err)
@@ -160,20 +245,30 @@ func TestAnalyticsServiceSaveWeekValidation(t *testing.T) {
 		if !resp.OK || resp.Saved != 1 {
 			t.Fatalf("unexpected resp: %+v", resp)
 		}
-		if len(aRepo.savedDaysIn) != 2 {
-			t.Fatalf("expected 2 validated days passed to repo, got %d", len(aRepo.savedDaysIn))
+		if len(aRepo.savedDaysIn) != 3 {
+			t.Fatalf("expected 3 validated days passed to repo, got %d", len(aRepo.savedDaysIn))
 		}
 		d0 := aRepo.savedDaysIn[0]
-		if !d0.HasValue || *d0.Values["garbage_trucks_volume"] != "1234.500" || *d0.Values["machinery_work"] != "Трактор: 8 ч" {
+		if !d0.HasValue || *d0.Values["garbage_trucks_volume"] != "1234.500" || *d0.Values["smoke"] != "Склон" {
 			t.Fatalf("unexpected day 0 values: %+v", d0)
 		}
-		if aRepo.savedDaysIn[1].HasValue {
-			t.Fatalf("expected day 1 HasValue=false")
+		if d0.MachinerySum == nil || *d0.MachinerySum != "12.750" {
+			t.Fatalf("unexpected day 0 machinery sum: %v", d0.MachinerySum)
+		}
+		if len(d0.MachineryWorks) != 2 || d0.MachineryWorks[0].VehicleID != 5 || d0.MachineryWorks[0].SortOrder != 0 || d0.MachineryWorks[1].VehicleID != 2 || d0.MachineryWorks[1].SortOrder != 1 {
+			t.Fatalf("unexpected day 0 machinery works: %+v", d0.MachineryWorks)
+		}
+		if aRepo.savedDaysIn[1].HasValue || aRepo.savedDaysIn[1].MachinerySum != nil {
+			t.Fatalf("expected day 1 HasValue=false and MachinerySum=nil, got %+v", aRepo.savedDaysIn[1])
+		}
+		d2 := aRepo.savedDaysIn[2]
+		if !d2.HasValue || d2.MachinerySum == nil || *d2.MachinerySum != "0.000" {
+			t.Fatalf("expected day 2 with explicit 0 hours to have HasValue=true and sum 0.000, got %+v", d2)
 		}
 	})
 }
 
-func TestAnalyticsServiceCustomPeriodAndViewsAndSummary(t *testing.T) {
+func TestAnalyticsServiceCustomPeriodAndSummary(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	pRepo := &mockPolygonRepo{
 		polygons: []repository.Polygon{
@@ -192,16 +287,12 @@ func TestAnalyticsServiceCustomPeriodAndViewsAndSummary(t *testing.T) {
 				Bucket:              "2026-11-30",
 				PolygonID:           1,
 				GarbageTrucksVolume: f64Ptr(100.5),
-				MachineryWork:       int64Ptr(3),
+				Smoke:               int64Ptr(3),
 			},
-		},
-		byBucket: map[string]repository.AnalyticsAggRow{
-			"2026-11-30": {Bucket: "2026-11-30", GarbageTrucksVolume: f64Ptr(50), MachineryWork: int64Ptr(2)},
-			"2026-12-01": {Bucket: "2026-12-01", GarbageTrucksVolume: f64Ptr(250.25), MachineryWork: int64Ptr(10)},
 		},
 	}
 
-	svc := NewAnalyticsService(pRepo, aRepo, fixedClock{now: now})
+	svc := NewAnalyticsService(pRepo, aRepo, &mockMachineryRepo{}, fixedClock{now: now})
 
 	t.Run("custom period error codes", func(t *testing.T) {
 		_, err := svc.BuildCustomPeriod(context.Background(), 1, "", "2026-12-10")
@@ -227,38 +318,7 @@ func TestAnalyticsServiceCustomPeriodAndViewsAndSummary(t *testing.T) {
 		}
 	})
 
-	t.Run("view weeks spans boundary weeks for December 2026", func(t *testing.T) {
-		// 2026-12-01 — вторник (понедельник 30.11); 2026-12-31 — четверг (понедельник 28.12) -> 5 недель
-		resp, err := svc.BuildViewWeeks(context.Background(), 1, "2026-12-15")
-		if err != nil {
-			t.Fatalf("BuildViewWeeks error: %v", err)
-		}
-		if resp.Period != "2026-12-01" || resp.PeriodLabel != "Декабрь 2026" || resp.PrevPeriod != "2026-11-01" || resp.NextPeriod != "2027-01-01" {
-			t.Fatalf("unexpected period fields: %+v", resp)
-		}
-		if len(resp.Columns) != 5 || resp.Columns[0].Key != "2026-11-30" || resp.Columns[4].Key != "2026-12-28" {
-			t.Fatalf("unexpected week columns: %+v", resp.Columns)
-		}
-		if resp.Columns[0].Values["garbage_trucks_volume"] != "50" || resp.Totals["garbage_trucks_volume"] != "50" {
-			t.Fatalf("unexpected values/totals: col0=%+v totals=%+v", resp.Columns[0].Values, resp.Totals)
-		}
-	})
-
-	t.Run("view months has 12 months", func(t *testing.T) {
-		resp, err := svc.BuildViewMonths(context.Background(), 1, "2026-06-10")
-		if err != nil {
-			t.Fatalf("BuildViewMonths error: %v", err)
-		}
-		if len(resp.Columns) != 12 || resp.PeriodLabel != "2026 год" || resp.Columns[11].Label != "Декабрь" {
-			t.Fatalf("unexpected month view: %+v", resp)
-		}
-		if resp.Columns[11].Values["garbage_trucks_volume"] != "250.25" {
-			t.Fatalf("Dec value = %q, want 250.25", resp.Columns[11].Values["garbage_trucks_volume"])
-		}
-	})
-
 	t.Run("summary paginates from latest week", func(t *testing.T) {
-		// min 2026-11-02 .. max 2026-12-06 -> 5 недель, limit=2 offset=0 -> последние 2 недели (2026-11-23, 2026-11-30)
 		resp, err := svc.BuildSummary(context.Background(), 2, 0)
 		if err != nil {
 			t.Fatalf("BuildSummary error: %v", err)
@@ -274,7 +334,7 @@ func TestAnalyticsServiceCustomPeriodAndViewsAndSummary(t *testing.T) {
 		}
 	})
 
-	t.Run("export xlsx all levels and 404 when no polygon", func(t *testing.T) {
+	t.Run("export xlsx summary and 404 when no polygon", func(t *testing.T) {
 		fname, raw, err := svc.ExportXlsx(context.Background(), "summary", "2026-11-30", 0)
 		if err != nil {
 			t.Fatalf("ExportXlsx summary error: %v", err)
@@ -297,8 +357,7 @@ func TestAnalyticsServiceCustomPeriodAndViewsAndSummary(t *testing.T) {
 		}
 		_ = f.Close()
 
-		// Non-summary без полигонов -> 404 polygon_not_found
-		emptySvc := NewAnalyticsService(&mockPolygonRepo{}, aRepo, fixedClock{now: now})
+		emptySvc := NewAnalyticsService(&mockPolygonRepo{}, aRepo, &mockMachineryRepo{}, fixedClock{now: now})
 		_, _, err = emptySvc.ExportXlsx(context.Background(), "day", "2026-11-30", 0)
 		assertAPIError(t, err, 404, dto.ErrPolygonNotFound)
 	})

@@ -45,12 +45,13 @@ func TestRouterAuthAndRoleMatrix(t *testing.T) {
 	}
 
 	r := SetupRouter(Handlers{
-		Health:       handler.NewHealthHandler(okPinger{}),
-		WeighGate:    handler.NewWeighGateHandler(service.NewWeighGateService(nil, nil, nil, helper.NewClock())),
-		Polygon:      handler.NewPolygonHandler(service.NewPolygonService(nil, nil, "gate-pass", helper.NewClock())),
-		Organization: handler.NewOrganizationHandler(service.NewOrganizationService(nil, nil, helper.NewClock())),
-		Vehicle:      handler.NewVehicleHandler(service.NewVehicleService(nil, nil, nil, nil, helper.NewClock())),
-		Analytics:    handler.NewAnalyticsHandler(service.NewAnalyticsService(nil, nil, helper.NewClock())),
+		Health:           handler.NewHealthHandler(okPinger{}),
+		WeighGate:        handler.NewWeighGateHandler(service.NewWeighGateService(nil, nil, nil, helper.NewClock())),
+		Polygon:          handler.NewPolygonHandler(service.NewPolygonService(nil, nil, "gate-pass", helper.NewClock())),
+		Organization:     handler.NewOrganizationHandler(service.NewOrganizationService(nil, nil, helper.NewClock())),
+		Vehicle:          handler.NewVehicleHandler(service.NewVehicleService(nil, nil, nil, nil, helper.NewClock())),
+		MachineryVehicle: handler.NewMachineryVehicleHandler(service.NewMachineryVehicleService(nil, nil, helper.NewClock())),
+		Analytics:        handler.NewAnalyticsHandler(service.NewAnalyticsService(nil, nil, nil, helper.NewClock())),
 	}, authMw, "gate-pass")
 
 	t.Run("GET /health returns 200 without auth", func(t *testing.T) {
@@ -80,12 +81,15 @@ func TestRouterAuthAndRoleMatrix(t *testing.T) {
 			{http.MethodPatch, "/spa/api/tko/polygons/organizations/1"},
 			{http.MethodDelete, "/spa/api/tko/polygons/organizations/1"},
 			{http.MethodGet, "/spa/api/tko/polygons/vehicles"},
+			{http.MethodGet, "/spa/api/tko/machinery-vehicles"},
+			{http.MethodPost, "/spa/api/tko/machinery-vehicles"},
+			{http.MethodPatch, "/spa/api/tko/machinery-vehicles/1"},
+			{http.MethodDelete, "/spa/api/tko/machinery-vehicles/1"},
+			{http.MethodPut, "/spa/api/tko/polygons/1/default-machinery"},
 			{http.MethodGet, "/spa/api/tko/analytics"},
 			{http.MethodPut, "/spa/api/tko/analytics"},
 			{http.MethodGet, "/spa/api/tko/analytics/summary"},
 			{http.MethodGet, "/spa/api/tko/analytics/week"},
-			{http.MethodGet, "/spa/api/tko/analytics/view/weeks"},
-			{http.MethodGet, "/spa/api/tko/analytics/view/months"},
 			{http.MethodGet, "/spa/api/tko/analytics/export"},
 			{http.MethodGet, "/spa/api/tko/analytics/custom-period"},
 		}

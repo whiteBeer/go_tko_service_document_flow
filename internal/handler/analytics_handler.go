@@ -85,32 +85,6 @@ func (h *AnalyticsHandler) CustomPeriod(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (h *AnalyticsHandler) ViewWeeks(w http.ResponseWriter, r *http.Request) {
-	resp, err := h.svc.BuildViewWeeks(
-		r.Context(),
-		queryInt64(r, "polygon_id"),
-		r.URL.Query().Get("month"),
-	)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (h *AnalyticsHandler) ViewMonths(w http.ResponseWriter, r *http.Request) {
-	resp, err := h.svc.BuildViewMonths(
-		r.Context(),
-		queryInt64(r, "polygon_id"),
-		r.URL.Query().Get("year"),
-	)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
 func (h *AnalyticsHandler) Export(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	filename, data, err := h.svc.ExportXlsx(

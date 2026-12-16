@@ -1,6 +1,6 @@
 package dto
 
-// MetricDef описывает одну метрику суточной отчётности ТКО (1-в-1 с TkoMetrics::METRICS).
+// MetricDef описывает одну метрику суточной отчётности ТКО.
 type MetricDef struct {
 	Key   string `json:"key"`
 	Label string `json:"label"`
@@ -9,7 +9,8 @@ type MetricDef struct {
 	Type  string `json:"type"` // "num" | "text"
 }
 
-// TkoMetrics — единый справочник из 13 метрик ТКО.
+// TkoMetrics — единый справочник из 12 отображаемых метрик ТКО
+// (machinery_work хранит сумму часов техники в БД, но в выдаче API пока не выводится).
 var TkoMetrics = []MetricDef{
 	{Key: "garbage_trucks_volume", Label: "Мусоровозы (м³)", Name: "Мусоровозы", Unit: "м³", Type: "num"},
 	{Key: "garbage_trucks_weight", Label: "Вес ТКО мусоровозы (тонны)", Name: "Вес ТКО мусоровозы", Unit: "т", Type: "num"},
@@ -19,7 +20,6 @@ var TkoMetrics = []MetricDef{
 	{Key: "vegetation_volume", Label: "Растительные (м³)", Name: "Растительные", Unit: "м³", Type: "num"},
 	{Key: "construction_volume", Label: "Строительные (тонны)", Name: "Строительные", Unit: "м³", Type: "num"},
 	{Key: "terminal_volume", Label: "Терминал (рубли)", Name: "Терминал", Unit: "руб.", Type: "num"},
-	{Key: "machinery_work", Label: "Работа техники (часы)", Name: "Работа техники", Unit: "дн.", Type: "text"},
 	{Key: "smoke", Label: "Задымление (случаи)", Name: "Задымление", Unit: "дн.", Type: "text"},
 	{Key: "fire_without_mchs", Label: "Возгорание (случаи)", Name: "Пожар без вызова МЧС", Unit: "дн.", Type: "text"},
 	{Key: "fire_with_mchs", Label: "Пожар с вызовом МЧС (случаи)", Name: "Пожар с вызовом МЧС", Unit: "дн.", Type: "text"},
@@ -28,29 +28,34 @@ var TkoMetrics = []MetricDef{
 
 var TkoDOW = [7]string{"Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"}
 
-var TkoMonths = [12]string{
-	"Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
-	"Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь",
+// AnalyticsMachineryRow описывает строку вида техники в недельной сетке /tko-fill.
+type AnalyticsMachineryRow struct {
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	IsActive  bool   `json:"is_active"`
+	SortOrder int    `json:"sort_order"`
 }
 
 type AnalyticsDay struct {
-	Date   string            `json:"date"`
-	Dow    string            `json:"dow"`
-	Short  string            `json:"short"`
-	Values map[string]string `json:"values"`
+	Date            string            `json:"date"`
+	Dow             string            `json:"dow"`
+	Short           string            `json:"short"`
+	Values          map[string]string `json:"values"`
+	MachineryValues map[string]string `json:"machineryValues,omitempty"`
 }
 
-// AnalyticsWeekGridResponse — ответ GET /spa/api/tko/analytics (+ обратно совместимое поле totals).
+// AnalyticsWeekGridResponse — ответ GET /spa/api/tko/analytics.
 type AnalyticsWeekGridResponse struct {
-	Polygons          []PolygonRef      `json:"polygons"`
-	SelectedPolygonID *int64            `json:"selectedPolygonId"`
-	Week              string            `json:"week"`
-	WeekLabel         string            `json:"weekLabel"`
-	PrevWeek          string            `json:"prevWeek"`
-	NextWeek          string            `json:"nextWeek"`
-	Metrics           []MetricDef       `json:"metrics"`
-	Days              []AnalyticsDay    `json:"days"`
-	Totals            map[string]string `json:"totals"`
+	Polygons          []PolygonRef            `json:"polygons"`
+	SelectedPolygonID *int64                  `json:"selectedPolygonId"`
+	Week              string                  `json:"week"`
+	WeekLabel         string                  `json:"weekLabel"`
+	PrevWeek          string                  `json:"prevWeek"`
+	NextWeek          string                  `json:"nextWeek"`
+	Metrics           []MetricDef             `json:"metrics"`
+	MachineryRows     []AnalyticsMachineryRow `json:"machineryRows"`
+	Days              []AnalyticsDay          `json:"days"`
+	Totals            map[string]string       `json:"totals"`
 }
 
 type AnalyticsSaveResponse struct {
@@ -127,24 +132,4 @@ type AnalyticsCustomPeriodResponse struct {
 	PeriodLabel       string         `json:"periodLabel"`
 	Metrics           []MetricDef    `json:"metrics"`
 	Days              []AnalyticsDay `json:"days"`
-}
-
-type AnalyticsViewColumn struct {
-	Key      string            `json:"key"`
-	Label    string            `json:"label"`
-	Sublabel string            `json:"sublabel"`
-	Values   map[string]string `json:"values"`
-}
-
-// AnalyticsPeriodViewResponse — ответ GET /spa/api/tko/analytics/view/weeks и /view/months.
-type AnalyticsPeriodViewResponse struct {
-	Polygons          []PolygonRef          `json:"polygons"`
-	SelectedPolygonID *int64                `json:"selectedPolygonId"`
-	Period            string                `json:"period"`
-	PeriodLabel       string                `json:"periodLabel"`
-	PrevPeriod        string                `json:"prevPeriod"`
-	NextPeriod        string                `json:"nextPeriod"`
-	Metrics           []MetricDef           `json:"metrics"`
-	Columns           []AnalyticsViewColumn `json:"columns"`
-	Totals            map[string]string     `json:"totals"`
 }

@@ -266,7 +266,6 @@ func migrateAnalyticsTKO(ctx context.Context, src *pgxpool.Pool, tx pgx.Tx) erro
 		       construction_volume::text,
 		       terminal_volume::text,
 		       subbotniki_volume::text,
-		       machinery_work,
 		       smoke,
 		       fire_without_mchs,
 		       fire_with_mchs,
@@ -298,7 +297,6 @@ func migrateAnalyticsTKO(ctx context.Context, src *pgxpool.Pool, tx pgx.Tx) erro
 			constructionVolume    *string
 			terminalVolume        *string
 			subbotnikiVolume      *string
-			machineryWork         *string
 			smoke                 *string
 			fireWithoutMchs       *string
 			fireWithMchs          *string
@@ -313,7 +311,7 @@ func migrateAnalyticsTKO(ctx context.Context, src *pgxpool.Pool, tx pgx.Tx) erro
 			&garbageTrucksVolume, &garbageTrucksWeight, &containersVolume,
 			&scrapTrucksVolume, &containersScrapWeight, &vegetationVolume,
 			&constructionVolume, &terminalVolume, &subbotnikiVolume,
-			&machineryWork, &smoke, &fireWithoutMchs, &fireWithMchs, &irrigation, &comment,
+			&smoke, &fireWithoutMchs, &fireWithMchs, &irrigation, &comment,
 			&createdByID, &createdAt, &updatedAt,
 		); err != nil {
 			return fmt.Errorf("scan source analytics_tko: %w", err)
@@ -332,15 +330,15 @@ func migrateAnalyticsTKO(ctx context.Context, src *pgxpool.Pool, tx pgx.Tx) erro
 				$4::numeric(14,3), $5::numeric(14,3), $6::numeric(14,3),
 				$7::numeric(14,3), $8::numeric(14,3), $9::numeric(14,3),
 				$10::numeric(14,3), $11::numeric(14,3), $12::numeric(14,3),
-				$13, $14, $15, $16, $17, $18,
-				$19, $20, $21
+				NULL, $13, $14, $15, $16, $17,
+				$18, $19, $20
 			)
 		`,
 			id, polygonID, reportDate,
 			garbageTrucksVolume, garbageTrucksWeight, containersVolume,
 			scrapTrucksVolume, containersScrapWeight, vegetationVolume,
 			constructionVolume, terminalVolume, subbotnikiVolume,
-			machineryWork, smoke, fireWithoutMchs, fireWithMchs, irrigation, comment,
+			smoke, fireWithoutMchs, fireWithMchs, irrigation, comment,
 			createdByID, createdAt.UTC().Truncate(time.Second), updatedAt.UTC().Truncate(time.Second),
 		); err != nil {
 			return fmt.Errorf("insert analytics_tko %d: %w", id, err)

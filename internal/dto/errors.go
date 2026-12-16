@@ -49,9 +49,16 @@ const (
 	ErrInvalidDateRange        = "invalid_date_range"
 	ErrPeriodTooLong           = "period_too_long"
 
-	ErrTkoInvalidDate   = "tko_invalid_date"
-	ErrTkoInvalidNumber = "tko_invalid_number"
-	ErrTkoEmptyPayload  = "tko_empty_payload"
+	ErrTkoInvalidDate             = "tko_invalid_date"
+	ErrTkoInvalidNumber           = "tko_invalid_number"
+	ErrTkoEmptyPayload            = "tko_empty_payload"
+	ErrTkoInvalidMachineryVehicle = "tko_invalid_machinery_vehicle"
+
+	ErrMachineryVehicleNotFound     = "tko_machinery_vehicle_not_found"
+	ErrMachineryVehicleNameRequired = "tko_machinery_vehicle_name_required"
+	ErrMachineryVehicleNameExists   = "tko_machinery_vehicle_name_exists"
+	ErrMachineryVehicleInvalidSort  = "tko_machinery_vehicle_invalid_sort_order"
+	ErrMachineryVehicleHasWorks     = "tko_machinery_vehicle_has_works"
 )
 
 // APIError — структурированная бизнес-ошибка для единого маппинга в HTTP-статус и JSON-тело.

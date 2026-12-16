@@ -36,6 +36,7 @@ func NewApp(cfg *config.Config, db *pgxpool.Pool) (*App, error) {
 	weighingRepo := repository.NewWeighingRepository(db)
 	orgRepo := repository.NewOrganizationRepository(db)
 	vehicleRepo := repository.NewVehicleRepository(db)
+	machineryRepo := repository.NewMachineryVehicleRepository(db)
 	analyticsRepo := repository.NewAnalyticsRepository(db)
 
 	dirClient := client.NewHTTPDirectoryClient(cfg.DirectoryURL, cfg.DirectoryServiceToken)
@@ -44,15 +45,17 @@ func NewApp(cfg *config.Config, db *pgxpool.Pool) (*App, error) {
 	polygonSvc := service.NewPolygonService(polygonRepo, weighingRepo, cfg.WeighGateAPIKey, cfg.Clock)
 	orgSvc := service.NewOrganizationService(orgRepo, dirClient, cfg.Clock)
 	vehicleSvc := service.NewVehicleService(vehicleRepo, polygonRepo, orgRepo, dirClient, cfg.Clock)
-	analyticsSvc := service.NewAnalyticsService(polygonRepo, analyticsRepo, cfg.Clock)
+	machinerySvc := service.NewMachineryVehicleService(machineryRepo, polygonRepo, cfg.Clock)
+	analyticsSvc := service.NewAnalyticsService(polygonRepo, analyticsRepo, machineryRepo, cfg.Clock)
 
 	r := SetupRouter(Handlers{
-		Health:       handler.NewHealthHandler(db),
-		WeighGate:    handler.NewWeighGateHandler(weighGateSvc),
-		Polygon:      handler.NewPolygonHandler(polygonSvc),
-		Organization: handler.NewOrganizationHandler(orgSvc),
-		Vehicle:      handler.NewVehicleHandler(vehicleSvc),
-		Analytics:    handler.NewAnalyticsHandler(analyticsSvc),
+		Health:           handler.NewHealthHandler(db),
+		WeighGate:        handler.NewWeighGateHandler(weighGateSvc),
+		Polygon:          handler.NewPolygonHandler(polygonSvc),
+		Organization:     handler.NewOrganizationHandler(orgSvc),
+		Vehicle:          handler.NewVehicleHandler(vehicleSvc),
+		MachineryVehicle: handler.NewMachineryVehicleHandler(machinerySvc),
+		Analytics:        handler.NewAnalyticsHandler(analyticsSvc),
 	}, authMw, cfg.WeighGateAPIKey)
 
 	return &App{

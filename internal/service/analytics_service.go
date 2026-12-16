@@ -25,33 +25,42 @@ type analyticsPolygonStore interface {
 	FindByID(ctx context.Context, id int64) (*repository.Polygon, error)
 }
 
+type analyticsMachineryStore interface {
+	FindActiveDefaultsByPolygon(ctx context.Context, polygonID int64) ([]repository.MachineryVehicle, error)
+	FindByIDs(ctx context.Context, ids []int64) (map[int64]repository.MachineryVehicle, error)
+}
+
 type analyticsStore interface {
 	FindByPolygonAndDateRange(ctx context.Context, polygonID int64, fromDate, toDate string) ([]repository.AnalyticsRecord, error)
+	FindMachineryWorksByPolygonAndDateRange(ctx context.Context, polygonID int64, fromDate, toDate string) ([]repository.MachineryWorkRecord, error)
+	CountFilledDaysByPolygon(ctx context.Context, fromDate, toDate string) (map[int64]int, error)
 	FindMinMaxReportDates(ctx context.Context) (*string, *string, error)
 	AggregateWeeklyByPolygon(ctx context.Context, fromDate, toDate string) ([]repository.AnalyticsAggRow, error)
-	AggregateByPolygon(ctx context.Context, polygonID int64, fromDate, toDate, unit string) (map[string]repository.AnalyticsAggRow, error)
 	SaveDays(ctx context.Context, polygonID int64, days []repository.DaySaveInput, actorID int64, now time.Time) (int, error)
 }
 
 type AnalyticsService struct {
 	polygonRepo   analyticsPolygonStore
 	analyticsRepo analyticsStore
+	machineryRepo analyticsMachineryStore
 	clock         helper.Clock
 }
 
 func NewAnalyticsService(
 	polygonRepo analyticsPolygonStore,
 	analyticsRepo analyticsStore,
+	machineryRepo analyticsMachineryStore,
 	clock helper.Clock,
 ) *AnalyticsService {
 	return &AnalyticsService{
 		polygonRepo:   polygonRepo,
 		analyticsRepo: analyticsRepo,
+		machineryRepo: machineryRepo,
 		clock:         clock,
 	}
 }
 
-// BuildWeekGrid строит недельную сетку по полигону + итоги за неделю (GET /spa/api/tko/analytics).
+// BuildWeekGrid строит недельную сетку по полигону + строки работы техники + итоги за неделю (GET /spa/api/tko/analytics).
 func (s *AnalyticsService) BuildWeekGrid(ctx context.Context, polygonID int64, week string) (*dto.AnalyticsWeekGridResponse, error) {
 	polygons, selected, err := s.resolveActivePolygons(ctx, polygonID)
 	if err != nil {
@@ -61,9 +70,23 @@ func (s *AnalyticsService) BuildWeekGrid(ctx context.Context, polygonID int64, w
 	monday := helper.ResolveMonday(week, s.clock.Now())
 	sunday := monday.AddDate(0, 0, 6)
 
-	days, totals, err := s.buildDaysAndTotals(ctx, selected, monday)
+	days, machineryRows, totals, err := s.buildDaysAndTotals(ctx, selected, monday)
 	if err != nil {
 		return nil, err
+	}
+
+	filledByPolygon, err := s.analyticsRepo.CountFilledDaysByPolygon(
+		ctx,
+		monday.Format("2006-01-02"),
+		sunday.Format("2006-01-02"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	polygonRefs := toPolygonRefs(polygons)
+	for i := range polygonRefs {
+		polygonRefs[i].FilledDays = filledByPolygon[polygonRefs[i].ID]
 	}
 
 	var selectedID *int64
@@ -73,22 +96,27 @@ func (s *AnalyticsService) BuildWeekGrid(ctx context.Context, polygonID int64, w
 	}
 
 	return &dto.AnalyticsWeekGridResponse{
-		Polygons:          toPolygonRefs(polygons),
+		Polygons:          polygonRefs,
 		SelectedPolygonID: selectedID,
 		Week:              monday.Format("2006-01-02"),
 		WeekLabel:         fmt.Sprintf("%s — %s", monday.Format("02.01"), sunday.Format("02.01")),
 		PrevWeek:          monday.AddDate(0, 0, -7).Format("2006-01-02"),
 		NextWeek:          monday.AddDate(0, 0, 7).Format("2006-01-02"),
 		Metrics:           dto.TkoMetrics,
+		MachineryRows:     machineryRows,
 		Days:              days,
 		Totals:            totals,
 	}, nil
 }
 
-// SaveWeek валидирует и транзакционно сохраняет форму ввода ТКО (PUT /spa/api/tko/analytics).
+// SaveWeek валидирует и транзакционно сохраняет форму ввода ТКО и часы по видам техники (PUT /spa/api/tko/analytics).
 func (s *AnalyticsService) SaveWeek(ctx context.Context, body map[string]any, actorID int64) (*dto.AnalyticsSaveResponse, error) {
-	rawDays, ok := body["days"].(map[string]any)
-	if !ok || len(rawDays) == 0 {
+	rawDays, _ := body["days"].(map[string]any)
+	rawMachineryWorks, hasMachineryWorks := body["machinery_works"].(map[string]any)
+	if !hasMachineryWorks && body["machinery_works"] != nil {
+		return nil, dto.BadRequest(dto.ErrTkoEmptyPayload)
+	}
+	if len(rawDays) == 0 && len(rawMachineryWorks) == 0 {
 		return nil, dto.BadRequest(dto.ErrTkoEmptyPayload)
 	}
 
@@ -104,13 +132,38 @@ func (s *AnalyticsService) SaveWeek(ctx context.Context, body map[string]any, ac
 		return nil, dto.NotFound(dto.ErrPolygonNotFound)
 	}
 
-	// Сортируем ключи дат для детерминированной валидации и порядка сохранения
-	dateKeys := make([]string, 0, len(rawDays))
+	orderByVehicleID := make(map[int64]int)
+	if rawOrder, exists := body["machinery_order"]; exists && rawOrder != nil {
+		orderSlice, ok := rawOrder.([]any)
+		if !ok {
+			return nil, dto.BadRequest(dto.ErrTkoInvalidMachineryVehicle)
+		}
+		for _, rawID := range orderSlice {
+			vid, okID := helper.ParsePositiveInt64(rawID)
+			if !okID {
+				return nil, dto.BadRequest(dto.ErrTkoInvalidMachineryVehicle)
+			}
+			if _, seen := orderByVehicleID[vid]; !seen {
+				orderByVehicleID[vid] = len(orderByVehicleID)
+			}
+		}
+	}
+
+	// Собираем и сортируем все уникальные даты из days и machinery_works
+	dateSet := make(map[string]struct{}, len(rawDays)+len(rawMachineryWorks))
 	for dateStr := range rawDays {
+		dateSet[dateStr] = struct{}{}
+	}
+	for dateStr := range rawMachineryWorks {
+		dateSet[dateStr] = struct{}{}
+	}
+	dateKeys := make([]string, 0, len(dateSet))
+	for dateStr := range dateSet {
 		dateKeys = append(dateKeys, dateStr)
 	}
 	sort.Strings(dateKeys)
 
+	referencedVehicleSet := make(map[int64]struct{})
 	validated := make([]repository.DaySaveInput, 0, len(dateKeys))
 
 	for _, dateStr := range dateKeys {
@@ -118,8 +171,9 @@ func (s *AnalyticsService) SaveWeek(ctx context.Context, body map[string]any, ac
 			return nil, dto.NewAPIErrorWithExtra(400, dto.ErrTkoInvalidDate, map[string]any{"date": dateStr})
 		}
 
-		dayMap, ok := rawDays[dateStr].(map[string]any)
-		if !ok {
+		dayMap, _ := rawDays[dateStr].(map[string]any)
+		dayMachMap, hasDayMach := rawMachineryWorks[dateStr].(map[string]any)
+		if dayMap == nil && !hasDayMach {
 			continue
 		}
 
@@ -127,7 +181,10 @@ func (s *AnalyticsService) SaveWeek(ctx context.Context, body map[string]any, ac
 		hasValue := false
 
 		for _, metric := range dto.TkoMetrics {
-			rawVal := dayMap[metric.Key]
+			var rawVal any
+			if dayMap != nil {
+				rawVal = dayMap[metric.Key]
+			}
 			strVal, okStr := rawMetricToString(rawVal)
 			if !okStr {
 				return nil, dto.NewAPIErrorWithExtra(400, dto.ErrTkoInvalidNumber, map[string]any{
@@ -163,11 +220,113 @@ func (s *AnalyticsService) SaveWeek(ctx context.Context, body map[string]any, ac
 			}
 		}
 
-		validated = append(validated, repository.DaySaveInput{
-			ReportDate: dateStr,
-			HasValue:   hasValue,
-			Values:     values,
+		var dayMachWorks []repository.MachineryWorkSaveInput
+		var machSumFloat float64
+
+		if hasDayMach && len(dayMachMap) > 0 {
+			vidKeys := make([]string, 0, len(dayMachMap))
+			for k := range dayMachMap {
+				vidKeys = append(vidKeys, k)
+			}
+			sort.Strings(vidKeys)
+
+			for _, vidStr := range vidKeys {
+				vid, okID := helper.ParsePositiveInt64(vidStr)
+				if !okID {
+					return nil, dto.BadRequest(dto.ErrTkoInvalidMachineryVehicle)
+				}
+				rawVal := dayMachMap[vidStr]
+				strVal, okStr := rawMetricToString(rawVal)
+				if !okStr {
+					return nil, dto.NewAPIErrorWithExtra(400, dto.ErrTkoInvalidNumber, map[string]any{
+						"date":                 dateStr,
+						"metric":               fmt.Sprintf("machinery_%d", vid),
+						"machinery_vehicle_id": vid,
+						"value":                fmt.Sprint(rawVal),
+					})
+				}
+				trimmed := strings.TrimSpace(strVal)
+				if trimmed == "" {
+					continue
+				}
+				parsed, validNum := helper.ParseTkoNumber(trimmed)
+				if !validNum || parsed == nil {
+					return nil, dto.NewAPIErrorWithExtra(400, dto.ErrTkoInvalidNumber, map[string]any{
+						"date":                 dateStr,
+						"metric":               fmt.Sprintf("machinery_%d", vid),
+						"machinery_vehicle_id": vid,
+						"value":                trimmed,
+					})
+				}
+				num, err := strconv.ParseFloat(*parsed, 64)
+				if err != nil {
+					return nil, dto.NewAPIErrorWithExtra(400, dto.ErrTkoInvalidNumber, map[string]any{
+						"date":                 dateStr,
+						"metric":               fmt.Sprintf("machinery_%d", vid),
+						"machinery_vehicle_id": vid,
+						"value":                trimmed,
+					})
+				}
+
+				sortOrder, hasOrder := orderByVehicleID[vid]
+				if !hasOrder {
+					sortOrder = len(orderByVehicleID)
+					orderByVehicleID[vid] = sortOrder
+				}
+
+				referencedVehicleSet[vid] = struct{}{}
+				dayMachWorks = append(dayMachWorks, repository.MachineryWorkSaveInput{
+					VehicleID: vid,
+					Hours:     *parsed,
+					SortOrder: sortOrder,
+				})
+				machSumFloat += num
+				hasValue = true
+			}
+		}
+
+		sort.Slice(dayMachWorks, func(i, j int) bool {
+			if dayMachWorks[i].SortOrder != dayMachWorks[j].SortOrder {
+				return dayMachWorks[i].SortOrder < dayMachWorks[j].SortOrder
+			}
+			return dayMachWorks[i].VehicleID < dayMachWorks[j].VehicleID
 		})
+
+		var machinerySum *string
+		if len(dayMachWorks) > 0 {
+			rounded := helper.Round3(machSumFloat)
+			if rounded >= helper.MaxNumericValue {
+				return nil, dto.NewAPIErrorWithExtra(400, dto.ErrTkoInvalidNumber, map[string]any{
+					"date":   dateStr,
+					"metric": "machinery_work",
+				})
+			}
+			formatted := strconv.FormatFloat(rounded, 'f', 3, 64)
+			machinerySum = &formatted
+		}
+
+		validated = append(validated, repository.DaySaveInput{
+			ReportDate:     dateStr,
+			HasValue:       hasValue,
+			Values:         values,
+			MachineryWorks: dayMachWorks,
+			MachinerySum:   machinerySum,
+		})
+	}
+
+	// Проверяем, что все переданные виды техники существуют в справочнике
+	if len(referencedVehicleSet) > 0 && s.machineryRepo != nil {
+		ids := make([]int64, 0, len(referencedVehicleSet))
+		for id := range referencedVehicleSet {
+			ids = append(ids, id)
+		}
+		found, err := s.machineryRepo.FindByIDs(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+		if len(found) != len(ids) {
+			return nil, dto.BadRequest(dto.ErrTkoInvalidMachineryVehicle)
+		}
 	}
 
 	saved, err := s.analyticsRepo.SaveDays(ctx, polygon.ID, validated, actorID, s.clock.Now())
@@ -422,71 +581,7 @@ func (s *AnalyticsService) BuildCustomPeriod(
 	}, nil
 }
 
-// BuildViewWeeks строит понедельный обзор месяца (GET /spa/api/tko/analytics/view/weeks).
-func (s *AnalyticsService) BuildViewWeeks(ctx context.Context, polygonID int64, monthRaw string) (*dto.AnalyticsPeriodViewResponse, error) {
-	polygons, selected, err := s.resolveActivePolygons(ctx, polygonID)
-	if err != nil {
-		return nil, err
-	}
-
-	month := helper.ResolveMonthStart(monthRaw, s.clock.Now())
-	columns, totals, err := s.buildWeekColumns(ctx, selected, month)
-	if err != nil {
-		return nil, err
-	}
-
-	var selectedID *int64
-	if selected != nil {
-		id := selected.ID
-		selectedID = &id
-	}
-
-	return &dto.AnalyticsPeriodViewResponse{
-		Polygons:          toPolygonRefs(polygons),
-		SelectedPolygonID: selectedID,
-		Period:            month.Format("2006-01-02"),
-		PeriodLabel:       monthLabel(month),
-		PrevPeriod:        month.AddDate(0, -1, 0).Format("2006-01-02"),
-		NextPeriod:        month.AddDate(0, 1, 0).Format("2006-01-02"),
-		Metrics:           dto.TkoMetrics,
-		Columns:           columns,
-		Totals:            totals,
-	}, nil
-}
-
-// BuildViewMonths строит помесячный обзор года (GET /spa/api/tko/analytics/view/months).
-func (s *AnalyticsService) BuildViewMonths(ctx context.Context, polygonID int64, yearRaw string) (*dto.AnalyticsPeriodViewResponse, error) {
-	polygons, selected, err := s.resolveActivePolygons(ctx, polygonID)
-	if err != nil {
-		return nil, err
-	}
-
-	yearStart := helper.ResolveYearStart(yearRaw, s.clock.Now())
-	columns, totals, err := s.buildMonthColumns(ctx, selected, yearStart)
-	if err != nil {
-		return nil, err
-	}
-
-	var selectedID *int64
-	if selected != nil {
-		id := selected.ID
-		selectedID = &id
-	}
-
-	return &dto.AnalyticsPeriodViewResponse{
-		Polygons:          toPolygonRefs(polygons),
-		SelectedPolygonID: selectedID,
-		Period:            yearStart.Format("2006-01-02"),
-		PeriodLabel:       yearStart.Format("2006") + " год",
-		PrevPeriod:        yearStart.AddDate(-1, 0, 0).Format("2006-01-02"),
-		NextPeriod:        yearStart.AddDate(1, 0, 0).Format("2006-01-02"),
-		Metrics:           dto.TkoMetrics,
-		Columns:           columns,
-		Totals:            totals,
-	}, nil
-}
-
-// ExportXlsx формирует .xlsx файл для уровней day|week|month|summary (GET /spa/api/tko/analytics/export).
+// ExportXlsx формирует .xlsx файл для уровней day|summary (GET /spa/api/tko/analytics/export).
 func (s *AnalyticsService) ExportXlsx(
 	ctx context.Context,
 	level, period string,
@@ -542,57 +637,20 @@ func (s *AnalyticsService) ExportXlsx(
 		return "", nil, dto.NotFound(dto.ErrPolygonNotFound)
 	}
 
-	var (
-		colLabels   []string
-		colValues   []map[string]string
-		totals      map[string]string
-		periodLabel string
-		suffix      string
-	)
-
-	switch level {
-	case "week":
-		month := helper.ResolveMonthStart(period, s.clock.Now())
-		columns, t, err := s.buildWeekColumns(ctx, selected, month)
-		if err != nil {
-			return "", nil, err
-		}
-		totals = t
-		for _, c := range columns {
-			colLabels = append(colLabels, c.Label+" "+c.Sublabel)
-			colValues = append(colValues, c.Values)
-		}
-		periodLabel = monthLabel(month)
-		suffix = "nedeli_" + month.Format("2006-01")
-
-	case "month":
-		yearStart := helper.ResolveYearStart(period, s.clock.Now())
-		columns, t, err := s.buildMonthColumns(ctx, selected, yearStart)
-		if err != nil {
-			return "", nil, err
-		}
-		totals = t
-		for _, c := range columns {
-			colLabels = append(colLabels, c.Label+" "+c.Sublabel)
-			colValues = append(colValues, c.Values)
-		}
-		periodLabel = yearStart.Format("2006") + " год"
-		suffix = "mesyacy_" + yearStart.Format("2006")
-
-	default:
-		monday := helper.ResolveMonday(period, s.clock.Now())
-		days, t, err := s.buildDaysAndTotals(ctx, selected, monday)
-		if err != nil {
-			return "", nil, err
-		}
-		totals = t
-		for _, d := range days {
-			colLabels = append(colLabels, d.Dow+" "+d.Short)
-			colValues = append(colValues, d.Values)
-		}
-		periodLabel = fmt.Sprintf("период %s — %s", monday.Format("02.01.2006"), monday.AddDate(0, 0, 6).Format("02.01.2006"))
-		suffix = "dni_" + monday.Format("2006-01-02")
+	monday := helper.ResolveMonday(period, s.clock.Now())
+	days, _, totals, err := s.buildDaysAndTotals(ctx, selected, monday)
+	if err != nil {
+		return "", nil, err
 	}
+
+	colLabels := make([]string, 0, len(days))
+	colValues := make([]map[string]string, 0, len(days))
+	for _, d := range days {
+		colLabels = append(colLabels, d.Dow+" "+d.Short)
+		colValues = append(colValues, d.Values)
+	}
+	periodLabel := fmt.Sprintf("период %s — %s", monday.Format("02.01.2006"), monday.AddDate(0, 0, 6).Format("02.01.2006"))
+	suffix := "dni_" + monday.Format("2006-01-02")
 
 	headers := make([]string, 0, len(colLabels)+2)
 	headers = append(headers, "Метрика")
@@ -641,20 +699,92 @@ func (s *AnalyticsService) buildDaysAndTotals(
 	ctx context.Context,
 	polygon *repository.Polygon,
 	monday time.Time,
-) ([]dto.AnalyticsDay, map[string]string, error) {
+) ([]dto.AnalyticsDay, []dto.AnalyticsMachineryRow, map[string]string, error) {
 	byDate := make(map[string]repository.AnalyticsRecord)
+	machineryByDate := make(map[string]map[string]string)
+	machineryRows := make([]dto.AnalyticsMachineryRow, 0)
+
 	if polygon != nil {
-		records, err := s.analyticsRepo.FindByPolygonAndDateRange(
-			ctx,
-			polygon.ID,
-			monday.Format("2006-01-02"),
-			monday.AddDate(0, 0, 6).Format("2006-01-02"),
-		)
+		fromDate := monday.Format("2006-01-02")
+		toDate := monday.AddDate(0, 0, 6).Format("2006-01-02")
+
+		records, err := s.analyticsRepo.FindByPolygonAndDateRange(ctx, polygon.ID, fromDate, toDate)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		for _, rec := range records {
 			byDate[rec.ReportDate] = rec
+		}
+
+		works, err := s.analyticsRepo.FindMachineryWorksByPolygonAndDateRange(ctx, polygon.ID, fromDate, toDate)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+
+		if len(works) > 0 {
+			type weekVehicleMeta struct {
+				row         dto.AnalyticsMachineryRow
+				minWorkSort int
+				vehicleSort int
+			}
+			metaByID := make(map[int64]*weekVehicleMeta)
+			for _, w := range works {
+				if machineryByDate[w.ReportDate] == nil {
+					machineryByDate[w.ReportDate] = make(map[string]string)
+				}
+				machineryByDate[w.ReportDate][strconv.FormatInt(w.VehicleID, 10)] = helper.NormalizeNumberString(w.Hours)
+
+				if meta, exists := metaByID[w.VehicleID]; exists {
+					if w.WorkSort < meta.minWorkSort {
+						meta.minWorkSort = w.WorkSort
+						meta.row.SortOrder = w.WorkSort
+					}
+				} else {
+					metaByID[w.VehicleID] = &weekVehicleMeta{
+						row: dto.AnalyticsMachineryRow{
+							ID:        w.VehicleID,
+							Name:      w.VehicleName,
+							IsActive:  w.IsActive,
+							SortOrder: w.WorkSort,
+						},
+						minWorkSort: w.WorkSort,
+						vehicleSort: w.VehicleSort,
+					}
+				}
+			}
+
+			metas := make([]*weekVehicleMeta, 0, len(metaByID))
+			for _, m := range metaByID {
+				metas = append(metas, m)
+			}
+			sort.Slice(metas, func(i, j int) bool {
+				if metas[i].minWorkSort != metas[j].minWorkSort {
+					return metas[i].minWorkSort < metas[j].minWorkSort
+				}
+				if metas[i].vehicleSort != metas[j].vehicleSort {
+					return metas[i].vehicleSort < metas[j].vehicleSort
+				}
+				if metas[i].row.Name != metas[j].row.Name {
+					return metas[i].row.Name < metas[j].row.Name
+				}
+				return metas[i].row.ID < metas[j].row.ID
+			})
+			for _, m := range metas {
+				machineryRows = append(machineryRows, m.row)
+			}
+		} else if s.machineryRepo != nil {
+			defaults, err := s.machineryRepo.FindActiveDefaultsByPolygon(ctx, polygon.ID)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			for _, d := range defaults {
+				machineryRows = append(machineryRows, dto.AnalyticsMachineryRow{
+					ID:        d.ID,
+					Name:      d.Name,
+					IsActive:  d.IsActive,
+					SortOrder: d.SortOrder,
+				})
+			}
 		}
 	}
 
@@ -693,11 +823,22 @@ func (s *AnalyticsService) buildDaysAndTotals(
 			}
 		}
 
+		machVals := make(map[string]string, len(machineryRows))
+		for _, mr := range machineryRows {
+			vidStr := strconv.FormatInt(mr.ID, 10)
+			if byVid := machineryByDate[key]; byVid != nil {
+				machVals[vidStr] = byVid[vidStr]
+			} else {
+				machVals[vidStr] = ""
+			}
+		}
+
 		days = append(days, dto.AnalyticsDay{
-			Date:   key,
-			Dow:    dto.TkoDOW[i],
-			Short:  date.Format("02.01"),
-			Values: values,
+			Date:            key,
+			Dow:             dto.TkoDOW[i],
+			Short:           date.Format("02.01"),
+			Values:          values,
+			MachineryValues: machVals,
 		})
 	}
 
@@ -710,79 +851,7 @@ func (s *AnalyticsService) buildDaysAndTotals(
 		}
 	}
 
-	return days, totals, nil
-}
-
-func (s *AnalyticsService) buildWeekColumns(
-	ctx context.Context,
-	polygon *repository.Polygon,
-	month time.Time,
-) ([]dto.AnalyticsViewColumn, map[string]string, error) {
-	monthEnd := month.AddDate(0, 1, -1)
-	firstMonday := helper.MondayOf(month)
-	lastMonday := helper.MondayOf(monthEnd)
-
-	columns := make([]dto.AnalyticsViewColumn, 0, 6)
-	for cursor := firstMonday; !cursor.After(lastMonday); cursor = cursor.AddDate(0, 0, 7) {
-		weekEnd := cursor.AddDate(0, 0, 6)
-		columns = append(columns, dto.AnalyticsViewColumn{
-			Key:      cursor.Format("2006-01-02"),
-			Label:    cursor.Format("02.01"),
-			Sublabel: "— " + weekEnd.Format("02.01"),
-		})
-	}
-
-	var buckets map[string]repository.AnalyticsAggRow
-	if polygon != nil {
-		var err error
-		buckets, err = s.analyticsRepo.AggregateByPolygon(
-			ctx,
-			polygon.ID,
-			firstMonday.Format("2006-01-02"),
-			lastMonday.AddDate(0, 0, 6).Format("2006-01-02"),
-			"week",
-		)
-		if err != nil {
-			return nil, nil, err
-		}
-	}
-
-	return fillViewColumns(columns, buckets), computeColumnTotals(columns, buckets), nil
-}
-
-func (s *AnalyticsService) buildMonthColumns(
-	ctx context.Context,
-	polygon *repository.Polygon,
-	yearStart time.Time,
-) ([]dto.AnalyticsViewColumn, map[string]string, error) {
-	yearEnd := yearStart.AddDate(1, 0, -1)
-
-	columns := make([]dto.AnalyticsViewColumn, 0, 12)
-	for i := 0; i < 12; i++ {
-		ms := yearStart.AddDate(0, i, 0)
-		columns = append(columns, dto.AnalyticsViewColumn{
-			Key:      ms.Format("2006-01-02"),
-			Label:    dto.TkoMonths[i],
-			Sublabel: ms.Format("2006"),
-		})
-	}
-
-	var buckets map[string]repository.AnalyticsAggRow
-	if polygon != nil {
-		var err error
-		buckets, err = s.analyticsRepo.AggregateByPolygon(
-			ctx,
-			polygon.ID,
-			yearStart.Format("2006-01-02"),
-			yearEnd.Format("2006-01-02"),
-			"month",
-		)
-		if err != nil {
-			return nil, nil, err
-		}
-	}
-
-	return fillViewColumns(columns, buckets), computeColumnTotals(columns, buckets), nil
+	return days, machineryRows, totals, nil
 }
 
 type summaryExportRow struct {
@@ -925,47 +994,6 @@ func paginateWeeks(all []dto.AnalyticsWeekBounds, limit, offset int) []dto.Analy
 	return all[startIndex:endIndex]
 }
 
-func fillViewColumns(columns []dto.AnalyticsViewColumn, buckets map[string]repository.AnalyticsAggRow) []dto.AnalyticsViewColumn {
-	out := make([]dto.AnalyticsViewColumn, len(columns))
-	for i, col := range columns {
-		bucket, hasBucket := buckets[col.Key]
-		values := make(map[string]string, len(dto.TkoMetrics))
-		for _, m := range dto.TkoMetrics {
-			if hasBucket {
-				if valPtr := bucket.MetricFloat(m.Key); valPtr != nil {
-					values[m.Key] = helper.FormatSumFloat(*valPtr)
-					continue
-				}
-			}
-			values[m.Key] = ""
-		}
-		col.Values = values
-		out[i] = col
-	}
-	return out
-}
-
-func computeColumnTotals(columns []dto.AnalyticsViewColumn, buckets map[string]repository.AnalyticsAggRow) map[string]string {
-	sums := make(map[string]float64, len(dto.TkoMetrics))
-	for _, col := range columns {
-		bucket, hasBucket := buckets[col.Key]
-		if !hasBucket {
-			continue
-		}
-		for _, m := range dto.TkoMetrics {
-			if valPtr := bucket.MetricFloat(m.Key); valPtr != nil {
-				sums[m.Key] += *valPtr
-			}
-		}
-	}
-
-	totals := make(map[string]string, len(dto.TkoMetrics))
-	for _, m := range dto.TkoMetrics {
-		totals[m.Key] = helper.FormatSumFloat(sums[m.Key])
-	}
-	return totals
-}
-
 func formatDailyMetric(raw *string, metricType string) string {
 	if raw == nil {
 		return ""
@@ -982,10 +1010,6 @@ func toPolygonRefs(polygons []repository.Polygon) []dto.PolygonRef {
 		refs = append(refs, dto.PolygonRef{ID: p.ID, Name: p.Name})
 	}
 	return refs
-}
-
-func monthLabel(month time.Time) string {
-	return dto.TkoMonths[int(month.Month())-1] + " " + month.Format("2006")
 }
 
 func metricHeader(m dto.MetricDef) string {

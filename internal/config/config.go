@@ -98,9 +98,19 @@ func ConnectDB(conf *Config) (*pgxpool.Pool, error) {
 	return nil, fmt.Errorf("failed to connect to database after %d attempts: %w", maxAttempts, lastErr)
 }
 
-// ValidateSchema проверяет наличие всех 6 таблиц схемы до запуска HTTP-сервера.
+// ValidateSchema проверяет наличие всех таблиц схемы до запуска HTTP-сервера.
 func ValidateSchema(db *pgxpool.Pool) error {
-	requiredTables := []string{"polygons", "analytics_tko", "organizations", "vehicles", "vehicle_polygons", "weighings"}
+	requiredTables := []string{
+		"polygons",
+		"analytics_tko",
+		"analytics_tko_machinery_vehicles",
+		"analytics_tko_polygon_default_machinery",
+		"analytics_tko_external_machinery_works",
+		"organizations",
+		"vehicles",
+		"vehicle_polygons",
+		"weighings",
+	}
 
 	for _, table := range requiredTables {
 		var exists bool
