@@ -89,9 +89,8 @@ func (h *AnalyticsHandler) Export(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	filename, data, err := h.svc.ExportXlsx(
 		r.Context(),
-		q.Get("level"),
-		q.Get("period"),
-		queryInt64(r, "polygon_id"),
+		q.Get("startDate"),
+		q.Get("endDate"),
 	)
 	if err != nil {
 		writeError(w, err)

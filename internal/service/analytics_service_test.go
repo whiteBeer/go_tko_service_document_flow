@@ -26,7 +26,13 @@ type mockAnalyticsRepo struct {
 func (m *mockAnalyticsRepo) FindByPolygonAndDateRange(context.Context, int64, string, string) ([]repository.AnalyticsRecord, error) {
 	return m.dailyRecords, nil
 }
+func (m *mockAnalyticsRepo) FindByDateRange(context.Context, string, string) ([]repository.AnalyticsRecord, error) {
+	return m.dailyRecords, nil
+}
 func (m *mockAnalyticsRepo) FindMachineryWorksByPolygonAndDateRange(context.Context, int64, string, string) ([]repository.MachineryWorkRecord, error) {
+	return m.machineryWorks, nil
+}
+func (m *mockAnalyticsRepo) FindMachineryWorksByDateRange(context.Context, string, string) ([]repository.MachineryWorkRecord, error) {
 	return m.machineryWorks, nil
 }
 func (m *mockAnalyticsRepo) CountFilledDaysByPolygon(context.Context, string, string) (map[int64]int, error) {
@@ -334,31 +340,89 @@ func TestAnalyticsServiceCustomPeriodAndSummary(t *testing.T) {
 		}
 	})
 
-	t.Run("export xlsx summary and 404 when no polygon", func(t *testing.T) {
-		fname, raw, err := svc.ExportXlsx(context.Background(), "summary", "2026-11-30", 0)
-		if err != nil {
-			t.Fatalf("ExportXlsx summary error: %v", err)
+	t.Run("export xlsx validates range, filters empty polygons, and builds report", func(t *testing.T) {
+		_, _, err := svc.ExportXlsx(context.Background(), "", "2026-12-10")
+		assertAPIError(t, err, 400, dto.ErrStartAndEndDateRequired)
+
+		_, _, err = svc.ExportXlsx(context.Background(), "bad", "2026-12-10")
+		assertAPIError(t, err, 400, dto.ErrInvalidDateFormat)
+
+		_, _, err = svc.ExportXlsx(context.Background(), "2026-12-12", "2026-12-10")
+		assertAPIError(t, err, 400, dto.ErrInvalidDateRange)
+
+		// 32 дня -> 400 tko_export_period_too_long (maxDays: 31)
+		_, _, err = svc.ExportXlsx(context.Background(), "2026-12-01", "2027-01-01")
+		assertAPIError(t, err, 400, dto.ErrTkoExportPeriodTooLong)
+		if err.(*dto.APIError).Extra["maxDays"] != 31 {
+			t.Fatalf("expected maxDays=31, got %+v", err.(*dto.APIError).Extra)
 		}
-		if fname != "tko_svodka_2026-11-30.xlsx" {
-			t.Fatalf("summary filename = %q", fname)
+
+		// Нет заполненных полигонов (или только текстовое событие smoke) -> 400 tko_export_empty
+		textOnlyRepo := &mockAnalyticsRepo{
+			dailyRecords: []repository.AnalyticsRecord{
+				{PolygonID: 1, ReportDate: "2026-12-01", Smoke: strPtr("Склон")},
+			},
+		}
+		textOnlySvc := NewAnalyticsService(pRepo, textOnlyRepo, &mockMachineryRepo{}, fixedClock{now: now})
+		_, _, err = textOnlySvc.ExportXlsx(context.Background(), "2026-12-01", "2026-12-07")
+		assertAPIError(t, err, 400, dto.ErrTkoExportEmpty)
+
+		// Заполненный полигон 1 (числа + техника) и пустой полигон 2 + неактивный полигон 3 с историческими данными
+		exportPolygons := &mockPolygonRepo{
+			polygons: []repository.Polygon{
+				{ID: 1, Name: "Полигон 1", IsActive: true, GpsLat: f64Ptr(47.877111), GpsLng: f64Ptr(37.921900)},
+				{ID: 2, Name: "Пустой полигон", IsActive: true},
+				{ID: 3, Name: "Архивный полигон", IsActive: false},
+			},
+		}
+		exportRepo := &mockAnalyticsRepo{
+			dailyRecords: []repository.AnalyticsRecord{
+				{PolygonID: 1, ReportDate: "2026-12-01", GarbageTrucksVolume: strPtr("100.500"), GarbageTrucksWeight: strPtr("10.050")},
+				{PolygonID: 3, ReportDate: "2026-12-31", ContainersVolume: strPtr("25.000")},
+			},
+			machineryWorks: []repository.MachineryWorkRecord{
+				{PolygonID: 1, ReportDate: "2026-12-01", VehicleID: 2, VehicleName: "Работа Трактора", WorkSort: 1, Hours: "6.000"},
+				{PolygonID: 1, ReportDate: "2026-12-01", VehicleID: 5, VehicleName: "Работа Бульдозера", WorkSort: 0, Hours: "4.500"},
+			},
+		}
+		exportSvc := NewAnalyticsService(exportPolygons, exportRepo, &mockMachineryRepo{}, fixedClock{now: now})
+
+		// Ровно 31 день (весь декабрь) -> ok
+		fname, raw, err := exportSvc.ExportXlsx(context.Background(), "2026-12-01", "2026-12-31")
+		if err != nil {
+			t.Fatalf("ExportXlsx error: %v", err)
+		}
+		if fname != "tko_otchet_2026-12-01_2026-12-31.xlsx" {
+			t.Fatalf("filename = %q", fname)
 		}
 		f, err := excelize.OpenReader(bytes.NewReader(raw))
 		if err != nil {
-			t.Fatalf("open summary xlsx: %v", err)
+			t.Fatalf("open xlsx: %v", err)
 		}
-		if f.GetSheetName(0) != "Сводка ТКО" {
-			t.Fatalf("sheet = %q, want Сводка ТКО", f.GetSheetName(0))
-		}
-		a4, _ := f.GetCellValue("Сводка ТКО", "A4")
-		b4, _ := f.GetCellValue("Сводка ТКО", "B4")
-		c4, _ := f.GetCellValue("Сводка ТКО", "C4")
-		if a4 != "Итого по всем" || b4 != "100.5" || c4 != "" {
-			t.Fatalf("row 4 unexpected: A4=%q B4=%q C4=%q", a4, b4, c4)
-		}
-		_ = f.Close()
+		defer f.Close()
 
-		emptySvc := NewAnalyticsService(&mockPolygonRepo{}, aRepo, &mockMachineryRepo{}, fixedClock{now: now})
-		_, _, err = emptySvc.ExportXlsx(context.Background(), "day", "2026-11-30", 0)
-		assertAPIError(t, err, 404, dto.ErrPolygonNotFound)
+		if f.GetSheetName(0) != "Отчёт ТКО" {
+			t.Fatalf("sheet = %q, want Отчёт ТКО", f.GetSheetName(0))
+		}
+		a1, _ := f.GetCellValue("Отчёт ТКО", "A1")
+		if a1 != "Полигоны декабрь 2026" {
+			t.Fatalf("A1 = %q, want Полигоны декабрь 2026", a1)
+		}
+		// Полигон 1 на строке 12 (10 строк: 8 метрик + 2 машины -> 12..21)
+		a12, _ := f.GetCellValue("Отчёт ТКО", "A12")
+		if a12 != "Полигон 1\nGPS: 47.877111, 37.921900" {
+			t.Fatalf("A12 = %q", a12)
+		}
+		// Техника в порядке sort_order: сначала Бульдозер (row 20), затем Трактор (row 21)
+		b20, _ := f.GetCellValue("Отчёт ТКО", "B20")
+		b21, _ := f.GetCellValue("Отчёт ТКО", "B21")
+		if b20 != "Работа Бульдозера (ч)" || b21 != "Работа Трактора (ч)" {
+			t.Fatalf("machinery rows = %q, %q", b20, b21)
+		}
+		// Пустой полигон 2 пропущен — сразу на строке 22 идёт Архивный полигон
+		a22, _ := f.GetCellValue("Отчёт ТКО", "A22")
+		if a22 != "Архивный полигон" {
+			t.Fatalf("A22 = %q, want Архивный полигон", a22)
+		}
 	})
 }

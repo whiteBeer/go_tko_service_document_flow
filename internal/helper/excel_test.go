@@ -4,23 +4,78 @@ import (
 	"archive/zip"
 	"bytes"
 	"io"
+	"math"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/xuri/excelize/v2"
 )
 
-func TestBuildXlsxReadableAndValid(t *testing.T) {
-	headers := []string{"Метрика", "Пн 07.12", "Вт 08.12", "Итого"}
-	rows := [][]string{
-		{"Мусоровозы, м³", "12.5", "7.5", "20"},
-		{"Работа техники, дн.", "Трактор: 8 ч", "", "1"},
-		{"Задымление, дн.", "", "", ""},
+func floatPtr(v float64) *float64 { return &v }
+
+func TestBuildTkoReportXlsxReadableAndFormulas(t *testing.T) {
+	metricLabels := []string{
+		"Мусоровозы (м³)",
+		"Вес ТКО мусоровозы (тонны)",
+		"Контейнеры (м³)",
+		"Ломовозы (м³)",
+		"Вес ТКО конт., ломов (тонны)",
+		"Растительные (м³)",
+		"Строительные (тонны)",
+		"Терминал (рубли)",
 	}
 
-	raw, err := BuildXlsx("Аналитика ТКО", "Полигон «Тест» — период 07.12.2026 — 13.12.2026", headers, rows)
+	d1 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	d2 := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+
+	spec := TkoReportSpec{
+		StartDate:             d1,
+		EndDate:               d2,
+		Dates:                 []time.Time{d1, d2},
+		MetricLabels:          metricLabels,
+		MachinerySummaryLabel: "Работа техники (ч)",
+		Polygons: []TkoReportPolygon{
+			{
+				Name:   "Петровский полигон",
+				GpsLat: floatPtr(47.942222),
+				GpsLng: floatPtr(37.577377),
+				MetricValues: [][]*float64{
+					{floatPtr(100), floatPtr(200)}, // Мусоровозы (row 13) -> total 300
+					{floatPtr(15), floatPtr(30)},   // Вес ТКО мусоровозы (row 14) -> total 45 -> density 150
+					{floatPtr(10), nil},            // Контейнеры (row 15) -> total 10
+					{nil, nil},                     // Ломовозы
+					{nil, nil},                     // Вес конт.
+					{nil, nil},                     // Растительные
+					{nil, nil},                     // Строительные
+					{floatPtr(5000.5), nil},        // Терминал
+				},
+				Machinery: []TkoReportMachineryRow{
+					{Label: "Работа ELAZ 8196 (ч)", Values: []*float64{floatPtr(4.5), floatPtr(3.5)}}, // row 21 -> total 8
+					{Label: "Работа Трактора (ч)", Values: []*float64{nil, floatPtr(2)}},             // row 22 -> total 2
+				},
+			},
+			{
+				Name: "Ларинский полигон",
+				MetricValues: [][]*float64{
+					{nil, nil}, // Мусоровозы (row 23) -> 0 -> density IFERROR(...,0) == 0
+					{nil, nil},
+					{floatPtr(20), floatPtr(5)},
+					{nil, nil},
+					{nil, nil},
+					{nil, nil},
+					{nil, nil},
+					{nil, nil},
+				},
+				Machinery: nil,
+			},
+		},
+	}
+
+	raw, err := BuildTkoReportXlsx(spec)
 	if err != nil {
-		t.Fatalf("BuildXlsx error: %v", err)
+		t.Fatalf("BuildTkoReportXlsx error: %v", err)
 	}
 
 	f, err := excelize.OpenReader(bytes.NewReader(raw))
@@ -29,58 +84,74 @@ func TestBuildXlsxReadableAndValid(t *testing.T) {
 	}
 	defer f.Close()
 
-	if f.GetSheetName(0) != "Аналитика ТКО" {
-		t.Fatalf("sheet title = %q, want Аналитика ТКО", f.GetSheetName(0))
+	if f.GetSheetName(0) != "Отчёт ТКО" {
+		t.Fatalf("sheet title = %q, want Отчёт ТКО", f.GetSheetName(0))
 	}
 
-	caption, err := f.GetCellValue("Аналитика ТКО", "A1")
-	if err != nil || caption != "Полигон «Тест» — период 07.12.2026 — 13.12.2026" {
-		t.Fatalf("A1 = %q, err=%v", caption, err)
+	a1, _ := f.GetCellValue("Отчёт ТКО", "A1")
+	if a1 != "Полигоны 01.12.2026 — 02.12.2026" {
+		t.Fatalf("A1 = %q, want Полигоны 01.12.2026 — 02.12.2026", a1)
 	}
 
-	h1, _ := f.GetCellValue("Аналитика ТКО", "A3")
-	h4, _ := f.GetCellValue("Аналитика ТКО", "D3")
-	if h1 != "Метрика" || h4 != "Итого" {
-		t.Fatalf("unexpected headers: A3=%q D3=%q", h1, h4)
+	// Заголовок полигона с GPS и формула удельного веса (строки 12..21 -> label=20, val=21)
+	a12, _ := f.GetCellValue("Отчёт ТКО", "A12")
+	if a12 != "Петровский полигон\nGPS: 47.942222, 37.577377" {
+		t.Fatalf("A12 = %q", a12)
+	}
+	a20, _ := f.GetCellValue("Отчёт ТКО", "A20")
+	if a20 != "Удельный вес" {
+		t.Fatalf("A20 = %q, want Удельный вес", a20)
+	}
+	densityFormula, _ := f.GetCellFormula("Отчёт ТКО", "A21")
+	if densityFormula != "IFERROR(C13*1000/C12,0)" {
+		t.Fatalf("A21 formula = %q", densityFormula)
 	}
 
-	// Числовые ячейки должны иметь тип Unset (число в excelize) и значение "12.5" / "20"
-	numType, err := f.GetCellType("Аналитика ТКО", "B4")
-	if err != nil {
-		t.Fatalf("GetCellType B4: %v", err)
+	// Проверяем формулы в шапке (строка 3 — Мусоровозы, строка 5 — Контейнеры, строка 11 — Работа техники)
+	fD3, _ := f.GetCellFormula("Отчёт ТКО", "D3")
+	if fD3 != "SUM(D12,D22)" {
+		t.Fatalf("D3 formula = %q, want SUM(D12,D22)", fD3)
 	}
-	if numType == excelize.CellTypeInlineString || numType == excelize.CellTypeSharedString {
-		t.Fatalf("expected B4 to be numeric, got string type %v", numType)
+	fC3, _ := f.GetCellFormula("Отчёт ТКО", "C3")
+	if fC3 != "SUM(D3:E3)" {
+		t.Fatalf("C3 formula = %q, want SUM(D3:E3)", fC3)
 	}
-	b4, _ := f.GetCellValue("Аналитика ТКО", "B4")
-	d4, _ := f.GetCellValue("Аналитика ТКО", "D4")
-	if b4 != "12.5" || d4 != "20" {
-		t.Fatalf("B4=%q D4=%q, want 12.5 and 20", b4, d4)
-	}
-
-	// Текстовая ячейка
-	b5, _ := f.GetCellValue("Аналитика ТКО", "B5")
-	if b5 != "Трактор: 8 ч" {
-		t.Fatalf("B5=%q, want Трактор: 8 ч", b5)
+	fD11, _ := f.GetCellFormula("Отчёт ТКО", "D11")
+	if fD11 != "SUM(D20:D21)" {
+		t.Fatalf("D11 formula = %q, want SUM(D20:D21)", fD11)
 	}
 
-	// Пустая ячейка остаётся пустой
-	d6, _ := f.GetCellValue("Аналитика ТКО", "D6")
-	if d6 != "" {
-		t.Fatalf("D6=%q, want empty", d6)
+	// Проверяем вычисление живых формул через excelize CalcCellValue
+	assertCalc := func(cell string, want float64) {
+		t.Helper()
+		rawVal, err := f.CalcCellValue("Отчёт ТКО", cell)
+		if err != nil {
+			t.Fatalf("CalcCellValue(%s) error: %v", cell, err)
+		}
+		got, err := strconv.ParseFloat(rawVal, 64)
+		if err != nil {
+			t.Fatalf("CalcCellValue(%s) = %q not float: %v", cell, rawVal, err)
+		}
+		if math.Abs(got-want) > 0.001 {
+			t.Fatalf("CalcCellValue(%s) = %v, want %v", cell, got, want)
+		}
+	}
+	assertCalc("C3", 300)  // Мусоровозы всего
+	assertCalc("C4", 45)   // Вес ТКО мусоровозы всего
+	assertCalc("C5", 35)   // Контейнеры (10 + 20 + 5)
+	assertCalc("D11", 4.5) // Работа техники день 1
+	assertCalc("E11", 5.5) // Работа техники день 2 (3.5 + 2)
+	assertCalc("C11", 10)  // Работа техники итого
+	assertCalc("A21", 150) // Удельный вес Петровского (45*1000/300)
+	assertCalc("A29", 0)   // Удельный вес Ларинского при нулевом объёме -> 0 без #DIV/0!
+
+	// Пустые дни остаются пустыми (не 0)
+	e14, _ := f.GetCellValue("Отчёт ТКО", "E14")
+	if e14 != "" {
+		t.Fatalf("E14 = %q, want empty", e14)
 	}
 
-	// Явная ширина колонок выставлена
-	wA, err := f.GetColWidth("Аналитика ТКО", "A")
-	if err != nil || wA < 24 {
-		t.Fatalf("col A width = %v (err=%v), want >= 24", wA, err)
-	}
-	wB, err := f.GetColWidth("Аналитика ТКО", "B")
-	if err != nil || wB < 10 {
-		t.Fatalf("col B width = %v (err=%v), want >= 10", wB, err)
-	}
-
-	// Проверяем закрепление области B4 (xSplit="1" ySplit="3" topLeftCell="B4" state="frozen")
+	// Проверяем закрепление D3 и полный календарный месяц в заголовке
 	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
 		t.Fatalf("zip.NewReader: %v", err)
@@ -97,14 +168,22 @@ func TestBuildXlsxReadableAndValid(t *testing.T) {
 		xmlBytes, _ := io.ReadAll(rc)
 		_ = rc.Close()
 		xmlStr := string(xmlBytes)
-		if strings.Contains(xmlStr, `xSplit="1"`) &&
-			strings.Contains(xmlStr, `ySplit="3"`) &&
-			strings.Contains(xmlStr, `topLeftCell="B4"`) &&
+		if strings.Contains(xmlStr, `xSplit="3"`) &&
+			strings.Contains(xmlStr, `ySplit="2"`) &&
+			strings.Contains(xmlStr, `topLeftCell="D3"`) &&
 			strings.Contains(xmlStr, `state="frozen"`) {
 			foundFreeze = true
 		}
 	}
 	if !foundFreeze {
-		t.Fatal("expected frozen pane at B4 in xl/worksheets/sheet1.xml")
+		t.Fatal("expected frozen pane at D3 in xl/worksheets/sheet1.xml")
+	}
+
+	fullMonthTitle := formatReportTitle(
+		time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC),
+	)
+	if fullMonthTitle != "Полигоны декабрь 2026" {
+		t.Fatalf("fullMonthTitle = %q, want Полигоны декабрь 2026", fullMonthTitle)
 	}
 }

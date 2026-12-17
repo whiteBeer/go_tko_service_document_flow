@@ -18,9 +18,11 @@ const (
 	summaryDefaultLimit = 3
 	summaryMaxLimit     = 12
 	customPeriodMaxDays = 84
+	exportPeriodMaxDays = 31
 )
 
 type analyticsPolygonStore interface {
+	FindAll(ctx context.Context) ([]repository.Polygon, error)
 	FindActive(ctx context.Context) ([]repository.Polygon, error)
 	FindByID(ctx context.Context, id int64) (*repository.Polygon, error)
 }
@@ -32,7 +34,9 @@ type analyticsMachineryStore interface {
 
 type analyticsStore interface {
 	FindByPolygonAndDateRange(ctx context.Context, polygonID int64, fromDate, toDate string) ([]repository.AnalyticsRecord, error)
+	FindByDateRange(ctx context.Context, fromDate, toDate string) ([]repository.AnalyticsRecord, error)
 	FindMachineryWorksByPolygonAndDateRange(ctx context.Context, polygonID int64, fromDate, toDate string) ([]repository.MachineryWorkRecord, error)
+	FindMachineryWorksByDateRange(ctx context.Context, fromDate, toDate string) ([]repository.MachineryWorkRecord, error)
 	CountFilledDaysByPolygon(ctx context.Context, fromDate, toDate string) (map[int64]int, error)
 	FindMinMaxReportDates(ctx context.Context) (*string, *string, error)
 	AggregateWeeklyByPolygon(ctx context.Context, fromDate, toDate string) ([]repository.AnalyticsAggRow, error)
@@ -581,97 +585,205 @@ func (s *AnalyticsService) BuildCustomPeriod(
 	}, nil
 }
 
-// ExportXlsx формирует .xlsx файл для уровней day|summary (GET /spa/api/tko/analytics/export).
+// ExportXlsx формирует сводный отчёт ТКО (.xlsx) по диапазону дат (до 31 календарного дня включительно),
+// включая только заполненные полигоны (GET /spa/api/tko/analytics/export?startDate=&endDate=).
 func (s *AnalyticsService) ExportXlsx(
 	ctx context.Context,
-	level, period string,
-	polygonID int64,
+	startDateRaw, endDateRaw string,
 ) (string, []byte, error) {
-	if level == "summary" {
-		polygons, err := s.polygonRepo.FindActive(ctx)
-		if err != nil {
-			return "", nil, err
-		}
-		monday := helper.ResolveMonday(period, s.clock.Now())
-		sunday := monday.AddDate(0, 0, 6)
-
-		summaryRows, totalsRow, err := s.buildSummaryStringRows(ctx, polygons, monday, sunday)
-		if err != nil {
-			return "", nil, err
-		}
-
-		headers := make([]string, 0, len(dto.TkoMetrics)+1)
-		headers = append(headers, "Полигон")
-		for _, m := range dto.TkoMetrics {
-			headers = append(headers, metricHeader(m))
-		}
-
-		sheetRows := make([][]string, 0, len(summaryRows)+1)
-		totalLine := make([]string, 0, len(dto.TkoMetrics)+1)
-		totalLine = append(totalLine, "Итого по всем")
-		for _, m := range dto.TkoMetrics {
-			totalLine = append(totalLine, blankZeroTotal(totalsRow[m.Key]))
-		}
-		sheetRows = append(sheetRows, totalLine)
-
-		for _, r := range summaryRows {
-			line := make([]string, 0, len(dto.TkoMetrics)+1)
-			line = append(line, r.Name)
-			for _, m := range dto.TkoMetrics {
-				line = append(line, r.Values[m.Key])
-			}
-			sheetRows = append(sheetRows, line)
-		}
-
-		caption := fmt.Sprintf("Все полигоны — период %s — %s", monday.Format("02.01.2006"), sunday.Format("02.01.2006"))
-		filename := fmt.Sprintf("tko_svodka_%s.xlsx", monday.Format("2006-01-02"))
-		data, err := helper.BuildXlsx("Сводка ТКО", caption, headers, sheetRows)
-		return filename, data, err
+	startStr := strings.TrimSpace(startDateRaw)
+	endStr := strings.TrimSpace(endDateRaw)
+	if startStr == "" || endStr == "" {
+		return "", nil, dto.BadRequest(dto.ErrStartAndEndDateRequired)
 	}
 
-	_, selected, err := s.resolveActivePolygons(ctx, polygonID)
-	if err != nil {
-		return "", nil, err
-	}
-	if selected == nil {
-		return "", nil, dto.NotFound(dto.ErrPolygonNotFound)
+	startDate, okStart := helper.ParseStrictDate(startStr, time.UTC)
+	endDate, okEnd := helper.ParseStrictDate(endStr, time.UTC)
+	if !okStart || !okEnd {
+		return "", nil, dto.BadRequest(dto.ErrInvalidDateFormat)
 	}
 
-	monday := helper.ResolveMonday(period, s.clock.Now())
-	days, _, totals, err := s.buildDaysAndTotals(ctx, selected, monday)
+	if startDate.After(endDate) {
+		return "", nil, dto.BadRequest(dto.ErrInvalidDateRange)
+	}
+
+	periodDays := helper.CalendarDaysInclusive(startDate, endDate)
+	if periodDays > exportPeriodMaxDays {
+		return "", nil, dto.NewAPIErrorWithExtra(400, dto.ErrTkoExportPeriodTooLong, map[string]any{
+			"maxDays": exportPeriodMaxDays,
+		})
+	}
+
+	polygons, err := s.polygonRepo.FindAll(ctx)
 	if err != nil {
 		return "", nil, err
 	}
 
-	colLabels := make([]string, 0, len(days))
-	colValues := make([]map[string]string, 0, len(days))
-	for _, d := range days {
-		colLabels = append(colLabels, d.Dow+" "+d.Short)
-		colValues = append(colValues, d.Values)
+	records, err := s.analyticsRepo.FindByDateRange(ctx, startStr, endStr)
+	if err != nil {
+		return "", nil, err
 	}
-	periodLabel := fmt.Sprintf("период %s — %s", monday.Format("02.01.2006"), monday.AddDate(0, 0, 6).Format("02.01.2006"))
-	suffix := "dni_" + monday.Format("2006-01-02")
 
-	headers := make([]string, 0, len(colLabels)+2)
-	headers = append(headers, "Метрика")
-	headers = append(headers, colLabels...)
-	headers = append(headers, "Итого")
+	works, err := s.analyticsRepo.FindMachineryWorksByDateRange(ctx, startStr, endStr)
+	if err != nil {
+		return "", nil, err
+	}
 
-	sheetRows := make([][]string, 0, len(dto.TkoMetrics))
+	dates := make([]time.Time, 0, periodDays)
+	dateIdx := make(map[string]int, periodDays)
+	for i := 0; i < periodDays; i++ {
+		d := startDate.AddDate(0, 0, i)
+		dates = append(dates, d)
+		dateIdx[d.Format("2006-01-02")] = i
+	}
+
+	numMetrics := make([]dto.MetricDef, 0, len(dto.TkoMetrics))
+	metricLabels := make([]string, 0, len(dto.TkoMetrics))
 	for _, m := range dto.TkoMetrics {
-		row := make([]string, 0, len(colValues)+2)
-		row = append(row, metricHeader(m))
-		for _, cv := range colValues {
-			row = append(row, cv[m.Key])
+		if m.Type == "num" {
+			numMetrics = append(numMetrics, m)
+			metricLabels = append(metricLabels, m.Label)
 		}
-		row = append(row, blankZeroTotal(totals[m.Key]))
-		sheetRows = append(sheetRows, row)
 	}
 
-	caption := fmt.Sprintf("Полигон «%s» — %s", selected.Name, periodLabel)
-	filename := fmt.Sprintf("tko_%s_%s.xlsx", helper.AsciiSlug(selected.Name), suffix)
-	data, err := helper.BuildXlsx("Аналитика ТКО", caption, headers, sheetRows)
-	return filename, data, err
+	recordsByPolygon := make(map[int64][]repository.AnalyticsRecord)
+	for _, rec := range records {
+		recordsByPolygon[rec.PolygonID] = append(recordsByPolygon[rec.PolygonID], rec)
+	}
+
+	worksByPolygon := make(map[int64][]repository.MachineryWorkRecord)
+	for _, w := range works {
+		worksByPolygon[w.PolygonID] = append(worksByPolygon[w.PolygonID], w)
+	}
+
+	reportPolygons := make([]helper.TkoReportPolygon, 0, len(polygons))
+	for _, poly := range polygons {
+		polyRecords := recordsByPolygon[poly.ID]
+		polyWorks := worksByPolygon[poly.ID]
+		if len(polyRecords) == 0 && len(polyWorks) == 0 {
+			continue
+		}
+
+		hasData := false
+		metricValues := make([][]*float64, len(numMetrics))
+		for mIdx := range numMetrics {
+			metricValues[mIdx] = make([]*float64, periodDays)
+		}
+
+		for _, rec := range polyRecords {
+			dIdx, ok := dateIdx[rec.ReportDate]
+			if !ok {
+				continue
+			}
+			for mIdx, m := range numMetrics {
+				raw := rec.MetricRaw(m.Key)
+				if raw == nil || *raw == "" {
+					continue
+				}
+				num, err := strconv.ParseFloat(*raw, 64)
+				if err != nil {
+					continue
+				}
+				v := helper.Round3(num)
+				metricValues[mIdx][dIdx] = &v
+				hasData = true
+			}
+		}
+
+		var machRows []helper.TkoReportMachineryRow
+		if len(polyWorks) > 0 {
+			type machMeta struct {
+				vehicleID   int64
+				name        string
+				minWorkSort int
+				vehicleSort int
+				values      []*float64
+			}
+			byVehicle := make(map[int64]*machMeta)
+			for _, w := range polyWorks {
+				dIdx, ok := dateIdx[w.ReportDate]
+				if !ok {
+					continue
+				}
+				num, err := strconv.ParseFloat(w.Hours, 64)
+				if err != nil {
+					continue
+				}
+				meta, exists := byVehicle[w.VehicleID]
+				if !exists {
+					meta = &machMeta{
+						vehicleID:   w.VehicleID,
+						name:        w.VehicleName,
+						minWorkSort: w.WorkSort,
+						vehicleSort: w.VehicleSort,
+						values:      make([]*float64, periodDays),
+					}
+					byVehicle[w.VehicleID] = meta
+				} else if w.WorkSort < meta.minWorkSort {
+					meta.minWorkSort = w.WorkSort
+				}
+				v := helper.Round3(num)
+				meta.values[dIdx] = &v
+				hasData = true
+			}
+
+			metas := make([]*machMeta, 0, len(byVehicle))
+			for _, m := range byVehicle {
+				metas = append(metas, m)
+			}
+			sort.Slice(metas, func(i, j int) bool {
+				if metas[i].minWorkSort != metas[j].minWorkSort {
+					return metas[i].minWorkSort < metas[j].minWorkSort
+				}
+				if metas[i].vehicleSort != metas[j].vehicleSort {
+					return metas[i].vehicleSort < metas[j].vehicleSort
+				}
+				if metas[i].name != metas[j].name {
+					return metas[i].name < metas[j].name
+				}
+				return metas[i].vehicleID < metas[j].vehicleID
+			})
+
+			machRows = make([]helper.TkoReportMachineryRow, 0, len(metas))
+			for _, m := range metas {
+				machRows = append(machRows, helper.TkoReportMachineryRow{
+					Label:  fmt.Sprintf("%s (ч)", m.name),
+					Values: m.values,
+				})
+			}
+		}
+
+		if !hasData {
+			continue
+		}
+
+		reportPolygons = append(reportPolygons, helper.TkoReportPolygon{
+			Name:         poly.Name,
+			GpsLat:       poly.GpsLat,
+			GpsLng:       poly.GpsLng,
+			MetricValues: metricValues,
+			Machinery:    machRows,
+		})
+	}
+
+	if len(reportPolygons) == 0 {
+		return "", nil, dto.BadRequest(dto.ErrTkoExportEmpty)
+	}
+
+	data, err := helper.BuildTkoReportXlsx(helper.TkoReportSpec{
+		StartDate:             startDate,
+		EndDate:               endDate,
+		Dates:                 dates,
+		MetricLabels:          metricLabels,
+		MachinerySummaryLabel: "Работа техники (ч)",
+		Polygons:              reportPolygons,
+	})
+	if err != nil {
+		return "", nil, err
+	}
+
+	filename := fmt.Sprintf("tko_otchet_%s_%s.xlsx", startStr, endStr)
+	return filename, data, nil
 }
 
 func (s *AnalyticsService) resolveActivePolygons(ctx context.Context, polygonID int64) ([]repository.Polygon, *repository.Polygon, error) {
@@ -854,57 +966,6 @@ func (s *AnalyticsService) buildDaysAndTotals(
 	return days, machineryRows, totals, nil
 }
 
-type summaryExportRow struct {
-	Name   string
-	Values map[string]string
-}
-
-func (s *AnalyticsService) buildSummaryStringRows(
-	ctx context.Context,
-	polygons []repository.Polygon,
-	monday, sunday time.Time,
-) ([]summaryExportRow, map[string]string, error) {
-	aggRows, err := s.analyticsRepo.AggregateWeeklyByPolygon(
-		ctx,
-		monday.Format("2006-01-02"),
-		sunday.Format("2006-01-02"),
-	)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	byPolygon := make(map[int64]repository.AnalyticsAggRow, len(aggRows))
-	for _, row := range aggRows {
-		byPolygon[row.PolygonID] = row
-	}
-
-	totals := make(map[string]float64, len(dto.TkoMetrics))
-	rows := make([]summaryExportRow, 0, len(polygons))
-
-	for _, poly := range polygons {
-		agg, hasRow := byPolygon[poly.ID]
-		values := make(map[string]string, len(dto.TkoMetrics))
-		for _, m := range dto.TkoMetrics {
-			if hasRow {
-				if valPtr := agg.MetricFloat(m.Key); valPtr != nil {
-					totals[m.Key] += *valPtr
-					values[m.Key] = helper.FormatSumFloat(*valPtr)
-					continue
-				}
-			}
-			values[m.Key] = ""
-		}
-		rows = append(rows, summaryExportRow{Name: poly.Name, Values: values})
-	}
-
-	totalsRow := make(map[string]string, len(dto.TkoMetrics))
-	for _, m := range dto.TkoMetrics {
-		totalsRow[m.Key] = helper.FormatSumFloat(totals[m.Key])
-	}
-
-	return rows, totalsRow, nil
-}
-
 func (s *AnalyticsService) findAvailableWeeks(ctx context.Context) ([]dto.AnalyticsWeekBounds, error) {
 	minDateStr, maxDateStr, err := s.analyticsRepo.FindMinMaxReportDates(ctx)
 	if err != nil {
@@ -1010,17 +1071,6 @@ func toPolygonRefs(polygons []repository.Polygon) []dto.PolygonRef {
 		refs = append(refs, dto.PolygonRef{ID: p.ID, Name: p.Name})
 	}
 	return refs
-}
-
-func metricHeader(m dto.MetricDef) string {
-	return fmt.Sprintf("%s, %s", m.Name, m.Unit)
-}
-
-func blankZeroTotal(val string) string {
-	if val == "0" {
-		return ""
-	}
-	return val
 }
 
 func rawMetricToString(raw any) (string, bool) {

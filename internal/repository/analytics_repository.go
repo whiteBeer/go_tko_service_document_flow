@@ -123,6 +123,7 @@ func int64PtrToFloat(p *int64) *float64 {
 
 // MachineryWorkRecord представляет одну сохранённую запись часов техники за день с метаданными справочника.
 type MachineryWorkRecord struct {
+	PolygonID   int64
 	ReportDate  string
 	VehicleID   int64
 	VehicleName string
@@ -214,13 +215,70 @@ func (r *AnalyticsRepository) FindByPolygonAndDateRange(
 	return result, rows.Err()
 }
 
+func (r *AnalyticsRepository) FindByDateRange(
+	ctx context.Context,
+	fromDate, toDate string,
+) ([]AnalyticsRecord, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT id,
+		       polygon_id,
+		       to_char(report_date, 'YYYY-MM-DD'),
+		       garbage_trucks_volume::text,
+		       garbage_trucks_weight::text,
+		       containers_volume::text,
+		       scrap_trucks_volume::text,
+		       containers_scrap_weight::text,
+		       vegetation_volume::text,
+		       construction_volume::text,
+		       terminal_volume::text,
+		       smoke,
+		       fire_without_mchs,
+		       fire_with_mchs,
+		       irrigation
+		FROM analytics_tko
+		WHERE report_date BETWEEN $1::date AND $2::date
+		ORDER BY polygon_id ASC, report_date ASC
+	`, fromDate, toDate)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var result []AnalyticsRecord
+	for rows.Next() {
+		var rec AnalyticsRecord
+		if err := rows.Scan(
+			&rec.ID,
+			&rec.PolygonID,
+			&rec.ReportDate,
+			&rec.GarbageTrucksVolume,
+			&rec.GarbageTrucksWeight,
+			&rec.ContainersVolume,
+			&rec.ScrapTrucksVolume,
+			&rec.ContainersScrapWeight,
+			&rec.VegetationVolume,
+			&rec.ConstructionVolume,
+			&rec.TerminalVolume,
+			&rec.Smoke,
+			&rec.FireWithoutMchs,
+			&rec.FireWithMchs,
+			&rec.Irrigation,
+		); err != nil {
+			return nil, err
+		}
+		result = append(result, rec)
+	}
+	return result, rows.Err()
+}
+
 func (r *AnalyticsRepository) FindMachineryWorksByPolygonAndDateRange(
 	ctx context.Context,
 	polygonID int64,
 	fromDate, toDate string,
 ) ([]MachineryWorkRecord, error) {
 	rows, err := r.db.Query(ctx, `
-		SELECT to_char(a.report_date, 'YYYY-MM-DD'),
+		SELECT a.polygon_id,
+		       to_char(a.report_date, 'YYYY-MM-DD'),
 		       w.machinery_vehicle_id,
 		       v.name,
 		       v.is_active,
@@ -243,6 +301,51 @@ func (r *AnalyticsRepository) FindMachineryWorksByPolygonAndDateRange(
 	for rows.Next() {
 		var rec MachineryWorkRecord
 		if err := rows.Scan(
+			&rec.PolygonID,
+			&rec.ReportDate,
+			&rec.VehicleID,
+			&rec.VehicleName,
+			&rec.IsActive,
+			&rec.VehicleSort,
+			&rec.WorkSort,
+			&rec.Hours,
+		); err != nil {
+			return nil, err
+		}
+		result = append(result, rec)
+	}
+	return result, rows.Err()
+}
+
+func (r *AnalyticsRepository) FindMachineryWorksByDateRange(
+	ctx context.Context,
+	fromDate, toDate string,
+) ([]MachineryWorkRecord, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT a.polygon_id,
+		       to_char(a.report_date, 'YYYY-MM-DD'),
+		       w.machinery_vehicle_id,
+		       v.name,
+		       v.is_active,
+		       v.sort_order,
+		       w.sort_order,
+		       w.hours::text
+		FROM analytics_tko_external_machinery_works w
+		JOIN analytics_tko a ON a.id = w.analytics_tko_id
+		JOIN analytics_tko_machinery_vehicles v ON v.id = w.machinery_vehicle_id
+		WHERE a.report_date BETWEEN $1::date AND $2::date
+		ORDER BY a.polygon_id ASC, w.sort_order ASC, v.sort_order ASC, v.name ASC, v.id ASC, a.report_date ASC
+	`, fromDate, toDate)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var result []MachineryWorkRecord
+	for rows.Next() {
+		var rec MachineryWorkRecord
+		if err := rows.Scan(
+			&rec.PolygonID,
 			&rec.ReportDate,
 			&rec.VehicleID,
 			&rec.VehicleName,

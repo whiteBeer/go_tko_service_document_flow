@@ -48,6 +48,8 @@ const (
 	ErrInvalidDateFormat       = "invalid_date_format"
 	ErrInvalidDateRange        = "invalid_date_range"
 	ErrPeriodTooLong           = "period_too_long"
+	ErrTkoExportPeriodTooLong  = "tko_export_period_too_long"
+	ErrTkoExportEmpty          = "tko_export_empty"
 
 	ErrTkoInvalidDate             = "tko_invalid_date"
 	ErrTkoInvalidNumber           = "tko_invalid_number"
