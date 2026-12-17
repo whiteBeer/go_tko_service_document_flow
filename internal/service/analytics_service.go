@@ -1025,9 +1025,9 @@ func (s *AnalyticsService) findAvailableWeeks(ctx context.Context) ([]dto.Analyt
 }
 
 func buildSummarySeries(polyRows map[int64]repository.AnalyticsAggRow, polygons []repository.Polygon) []dto.AnalyticsReportNode {
-	series := make([]dto.AnalyticsReportNode, 0, len(dto.TkoMetrics))
+	series := make([]dto.AnalyticsReportNode, 0, len(dto.TkoSummaryMetrics))
 
-	for _, m := range dto.TkoMetrics {
+	for _, m := range dto.TkoSummaryMetrics {
 		children := make([]dto.AnalyticsReportChildNode, 0, len(polygons))
 		parentTotal := 0.0
 		hasParent := false

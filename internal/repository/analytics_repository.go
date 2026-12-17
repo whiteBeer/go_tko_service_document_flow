@@ -78,6 +78,7 @@ type AnalyticsAggRow struct {
 	VegetationVolume      *float64
 	ConstructionVolume    *float64
 	TerminalVolume        *float64
+	MachineryWork         *float64
 
 	Smoke           *int64
 	FireWithoutMchs *int64
@@ -104,6 +105,8 @@ func (a *AnalyticsAggRow) MetricFloat(key string) *float64 {
 		return a.ConstructionVolume
 	case "terminal_volume":
 		return a.TerminalVolume
+	case "machinery_work":
+		return a.MachineryWork
 	case "smoke":
 		return int64PtrToFloat(a.Smoke)
 	case "fire_without_mchs":
@@ -436,6 +439,7 @@ func (r *AnalyticsRepository) AggregateWeeklyByPolygon(ctx context.Context, from
 		       SUM(vegetation_volume)::double precision,
 		       SUM(construction_volume)::double precision,
 		       SUM(terminal_volume)::double precision,
+		       SUM(machinery_work)::double precision,
 		       COUNT(NULLIF(btrim(smoke), '')),
 		       COUNT(NULLIF(btrim(fire_without_mchs), '')),
 		       COUNT(NULLIF(btrim(fire_with_mchs), '')),
@@ -464,6 +468,7 @@ func (r *AnalyticsRepository) AggregateWeeklyByPolygon(ctx context.Context, from
 			&row.VegetationVolume,
 			&row.ConstructionVolume,
 			&row.TerminalVolume,
+			&row.MachineryWork,
 			&row.Smoke,
 			&row.FireWithoutMchs,
 			&row.FireWithMchs,

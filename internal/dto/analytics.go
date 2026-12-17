@@ -26,6 +26,24 @@ var TkoMetrics = []MetricDef{
 	{Key: "irrigation", Label: "Орошение (случаи)", Name: "Орошение", Unit: "дн.", Type: "text"},
 }
 
+// TkoSummaryMetrics — метрики для сводной аналитики (/spa/api/tko/analytics/summary):
+// 8 числовых метрик + суммарные часы работы техники (machinery_work) + 4 текстовых события.
+var TkoSummaryMetrics = []MetricDef{
+	{Key: "garbage_trucks_volume", Label: "Мусоровозы (м³)", Name: "Мусоровозы", Unit: "м³", Type: "num"},
+	{Key: "garbage_trucks_weight", Label: "Вес ТКО мусоровозы (тонны)", Name: "Вес ТКО мусоровозы", Unit: "т", Type: "num"},
+	{Key: "containers_volume", Label: "Контейнеры (м³)", Name: "Контейнеры", Unit: "м³", Type: "num"},
+	{Key: "scrap_trucks_volume", Label: "Ломовозы (м³)", Name: "Ломовозы", Unit: "м³", Type: "num"},
+	{Key: "containers_scrap_weight", Label: "Вес ТКО конт., ломов (тонны)", Name: "Вес ТКО конт., ломов", Unit: "т", Type: "num"},
+	{Key: "vegetation_volume", Label: "Растительные (м³)", Name: "Растительные", Unit: "м³", Type: "num"},
+	{Key: "construction_volume", Label: "Строительные (тонны)", Name: "Строительные", Unit: "м³", Type: "num"},
+	{Key: "terminal_volume", Label: "Терминал (рубли)", Name: "Терминал", Unit: "руб.", Type: "num"},
+	{Key: "machinery_work", Label: "Работа техники (ч)", Name: "Работа техники", Unit: "ч", Type: "num"},
+	{Key: "smoke", Label: "Задымление (случаи)", Name: "Задымление", Unit: "дн.", Type: "text"},
+	{Key: "fire_without_mchs", Label: "Возгорание (случаи)", Name: "Пожар без вызова МЧС", Unit: "дн.", Type: "text"},
+	{Key: "fire_with_mchs", Label: "Пожар с вызовом МЧС (случаи)", Name: "Пожар с вызовом МЧС", Unit: "дн.", Type: "text"},
+	{Key: "irrigation", Label: "Орошение (случаи)", Name: "Орошение", Unit: "дн.", Type: "text"},
+}
+
 var TkoDOW = [7]string{"Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"}
 
 // AnalyticsMachineryRow описывает строку вида техники в недельной сетке /tko-fill.

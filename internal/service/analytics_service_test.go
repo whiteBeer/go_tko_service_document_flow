@@ -342,7 +342,13 @@ func TestAnalyticsServiceCustomPeriodAndSummary(t *testing.T) {
 				Bucket:              "2026-11-30",
 				PolygonID:           1,
 				GarbageTrucksVolume: f64Ptr(100.5),
+				MachineryWork:       f64Ptr(14.5),
 				Smoke:               int64Ptr(3),
+			},
+			{
+				Bucket:        "2026-11-30",
+				PolygonID:     2,
+				MachineryWork: f64Ptr(6.25),
 			},
 		},
 	}
@@ -386,6 +392,11 @@ func TestAnalyticsServiceCustomPeriodAndSummary(t *testing.T) {
 		}
 		if resp.Weeks[1].Reports[0].ValueNumber == nil || *resp.Weeks[1].Reports[0].ValueNumber != 100.5 {
 			t.Fatalf("unexpected report 0 parent value: %+v", resp.Weeks[1].Reports[0])
+		}
+		// Работа техники идёт 9-й метрикой (индекс 8, сразу после Терминала) в часах "ч"
+		machReport := resp.Weeks[1].Reports[8]
+		if machReport.MetricKey != "machinery_work" || machReport.Unit != "ч" || machReport.ValueNumber == nil || *machReport.ValueNumber != 20.75 {
+			t.Fatalf("unexpected machinery_work summary node: %+v", machReport)
 		}
 	})
 
