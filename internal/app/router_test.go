@@ -51,7 +51,7 @@ func TestRouterAuthAndRoleMatrix(t *testing.T) {
 		Organization:     handler.NewOrganizationHandler(service.NewOrganizationService(nil, nil, helper.NewClock())),
 		Vehicle:          handler.NewVehicleHandler(service.NewVehicleService(nil, nil, nil, nil, helper.NewClock())),
 		MachineryVehicle: handler.NewMachineryVehicleHandler(service.NewMachineryVehicleService(nil, nil, helper.NewClock())),
-		Analytics:        handler.NewAnalyticsHandler(service.NewAnalyticsService(nil, nil, nil, helper.NewClock())),
+		Analytics:        handler.NewAnalyticsHandler(service.NewAnalyticsService(nil, nil, nil, nil, helper.NewClock())),
 	}, authMw, "gate-pass")
 
 	t.Run("GET /health returns 200 without auth", func(t *testing.T) {

@@ -17,10 +17,12 @@ func NewAnalyticsHandler(svc *service.AnalyticsService) *AnalyticsHandler {
 }
 
 func (h *AnalyticsHandler) WeekGrid(w http.ResponseWriter, r *http.Request) {
+	user, _ := middleware.GetUser(r.Context())
 	resp, err := h.svc.BuildWeekGrid(
 		r.Context(),
 		queryInt64(r, "polygon_id"),
 		r.URL.Query().Get("week"),
+		middleware.IsAdmin(user.Roles),
 	)
 	if err != nil {
 		writeError(w, err)

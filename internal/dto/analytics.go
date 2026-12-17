@@ -36,12 +36,22 @@ type AnalyticsMachineryRow struct {
 	SortOrder int    `json:"sort_order"`
 }
 
+type AnalyticsAuthorRef struct {
+	ID         int64   `json:"id"`
+	Lastname   *string `json:"lastname"`
+	Firstname  *string `json:"firstname"`
+	Patronymic *string `json:"patronymic,omitempty"`
+}
+
 type AnalyticsDay struct {
-	Date            string            `json:"date"`
-	Dow             string            `json:"dow"`
-	Short           string            `json:"short"`
-	Values          map[string]string `json:"values"`
-	MachineryValues map[string]string `json:"machineryValues,omitempty"`
+	Date            string              `json:"date"`
+	Dow             string              `json:"dow"`
+	Short           string              `json:"short"`
+	Values          map[string]string   `json:"values"`
+	MachineryValues map[string]string   `json:"machineryValues,omitempty"`
+	CreatedBy       *AnalyticsAuthorRef `json:"createdBy,omitempty"`
+	CreatedAt       *string             `json:"createdAt,omitempty"`
+	UpdatedAt       *string             `json:"updatedAt,omitempty"`
 }
 
 // AnalyticsWeekGridResponse — ответ GET /spa/api/tko/analytics.

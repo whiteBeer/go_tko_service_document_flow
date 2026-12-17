@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"go_tko_service/internal/client"
 	"go_tko_service/internal/dto"
 	"go_tko_service/internal/helper"
 	"go_tko_service/internal/repository"
@@ -47,6 +49,7 @@ type AnalyticsService struct {
 	polygonRepo   analyticsPolygonStore
 	analyticsRepo analyticsStore
 	machineryRepo analyticsMachineryStore
+	dirClient     client.DirectoryClient
 	clock         helper.Clock
 }
 
@@ -54,18 +57,21 @@ func NewAnalyticsService(
 	polygonRepo analyticsPolygonStore,
 	analyticsRepo analyticsStore,
 	machineryRepo analyticsMachineryStore,
+	dirClient client.DirectoryClient,
 	clock helper.Clock,
 ) *AnalyticsService {
 	return &AnalyticsService{
 		polygonRepo:   polygonRepo,
 		analyticsRepo: analyticsRepo,
 		machineryRepo: machineryRepo,
+		dirClient:     dirClient,
 		clock:         clock,
 	}
 }
 
 // BuildWeekGrid строит недельную сетку по полигону + строки работы техники + итоги за неделю (GET /spa/api/tko/analytics).
-func (s *AnalyticsService) BuildWeekGrid(ctx context.Context, polygonID int64, week string) (*dto.AnalyticsWeekGridResponse, error) {
+// Если includeAuthor=true (ROLE_ADMIN), дополнительно подтягивает автора создания дня из directory_service.
+func (s *AnalyticsService) BuildWeekGrid(ctx context.Context, polygonID int64, week string, includeAuthor bool) (*dto.AnalyticsWeekGridResponse, error) {
 	polygons, selected, err := s.resolveActivePolygons(ctx, polygonID)
 	if err != nil {
 		return nil, err
@@ -74,7 +80,7 @@ func (s *AnalyticsService) BuildWeekGrid(ctx context.Context, polygonID int64, w
 	monday := helper.ResolveMonday(week, s.clock.Now())
 	sunday := monday.AddDate(0, 0, 6)
 
-	days, machineryRows, totals, err := s.buildDaysAndTotals(ctx, selected, monday)
+	days, machineryRows, totals, err := s.buildDaysAndTotals(ctx, selected, monday, includeAuthor)
 	if err != nil {
 		return nil, err
 	}
@@ -811,6 +817,7 @@ func (s *AnalyticsService) buildDaysAndTotals(
 	ctx context.Context,
 	polygon *repository.Polygon,
 	monday time.Time,
+	includeAuthor bool,
 ) ([]dto.AnalyticsDay, []dto.AnalyticsMachineryRow, map[string]string, error) {
 	byDate := make(map[string]repository.AnalyticsRecord)
 	machineryByDate := make(map[string]map[string]string)
@@ -900,6 +907,23 @@ func (s *AnalyticsService) buildDaysAndTotals(
 		}
 	}
 
+	usersMap := make(map[int64]client.User)
+	if includeAuthor && s.dirClient != nil && len(byDate) > 0 {
+		authorIDs := make([]int64, 0, len(byDate))
+		for _, rec := range byDate {
+			if rec.CreatedByID != nil && *rec.CreatedByID > 0 {
+				authorIDs = append(authorIDs, *rec.CreatedByID)
+			}
+		}
+		if len(authorIDs) > 0 {
+			if fetched, err := s.dirClient.GetUsersByIDs(ctx, authorIDs); err != nil {
+				slog.Warn("directory_service недоступен при чтении авторов дней ТКО, используем заглушки", "error", err)
+			} else {
+				usersMap = fetched
+			}
+		}
+	}
+
 	days := make([]dto.AnalyticsDay, 0, 7)
 	sums := make(map[string]float64, len(dto.TkoMetrics))
 	counts := make(map[string]int, len(dto.TkoMetrics))
@@ -945,13 +969,19 @@ func (s *AnalyticsService) buildDaysAndTotals(
 			}
 		}
 
-		days = append(days, dto.AnalyticsDay{
+		day := dto.AnalyticsDay{
 			Date:            key,
 			Dow:             dto.TkoDOW[i],
 			Short:           date.Format("02.01"),
 			Values:          values,
 			MachineryValues: machVals,
-		})
+		}
+		if includeAuthor && hasRec {
+			day.CreatedBy = resolveAnalyticsAuthorRef(rec.CreatedByID, usersMap)
+			day.CreatedAt = helper.FormatUTCTime(rec.CreatedAt)
+			day.UpdatedAt = helper.FormatUTCTime(rec.UpdatedAt)
+		}
+		days = append(days, day)
 	}
 
 	totals := make(map[string]string, len(dto.TkoMetrics))
@@ -1071,6 +1101,24 @@ func toPolygonRefs(polygons []repository.Polygon) []dto.PolygonRef {
 		refs = append(refs, dto.PolygonRef{ID: p.ID, Name: p.Name})
 	}
 	return refs
+}
+
+func resolveAnalyticsAuthorRef(id *int64, users map[int64]client.User) *dto.AnalyticsAuthorRef {
+	if id == nil {
+		return nil
+	}
+	if u, ok := users[*id]; ok {
+		ln := u.Lastname
+		fn := u.Firstname
+		return &dto.AnalyticsAuthorRef{
+			ID:         u.ID,
+			Lastname:   &ln,
+			Firstname:  &fn,
+			Patronymic: u.Patronymic,
+		}
+	}
+	stub := fmt.Sprintf("#%d", *id)
+	return &dto.AnalyticsAuthorRef{ID: *id, Lastname: &stub}
 }
 
 func rawMetricToString(raw any) (string, bool) {

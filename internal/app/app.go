@@ -46,7 +46,7 @@ func NewApp(cfg *config.Config, db *pgxpool.Pool) (*App, error) {
 	orgSvc := service.NewOrganizationService(orgRepo, dirClient, cfg.Clock)
 	vehicleSvc := service.NewVehicleService(vehicleRepo, polygonRepo, orgRepo, dirClient, cfg.Clock)
 	machinerySvc := service.NewMachineryVehicleService(machineryRepo, polygonRepo, cfg.Clock)
-	analyticsSvc := service.NewAnalyticsService(polygonRepo, analyticsRepo, machineryRepo, cfg.Clock)
+	analyticsSvc := service.NewAnalyticsService(polygonRepo, analyticsRepo, machineryRepo, dirClient, cfg.Clock)
 
 	r := SetupRouter(Handlers{
 		Health:           handler.NewHealthHandler(db),

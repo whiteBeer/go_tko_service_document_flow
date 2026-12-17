@@ -26,6 +26,10 @@ type AnalyticsRecord struct {
 	FireWithoutMchs *string
 	FireWithMchs    *string
 	Irrigation      *string
+
+	CreatedByID *int64
+	CreatedAt   *time.Time
+	UpdatedAt   *time.Time
 }
 
 // MetricRaw возвращает сырое значение метрики по ключу (для циклов по TkoMetrics).
@@ -177,7 +181,10 @@ func (r *AnalyticsRepository) FindByPolygonAndDateRange(
 		       smoke,
 		       fire_without_mchs,
 		       fire_with_mchs,
-		       irrigation
+		       irrigation,
+		       created_by_id,
+		       created_at,
+		       updated_at
 		FROM analytics_tko
 		WHERE polygon_id = $1
 		  AND report_date BETWEEN $2::date AND $3::date
@@ -207,6 +214,9 @@ func (r *AnalyticsRepository) FindByPolygonAndDateRange(
 			&rec.FireWithoutMchs,
 			&rec.FireWithMchs,
 			&rec.Irrigation,
+			&rec.CreatedByID,
+			&rec.CreatedAt,
+			&rec.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}

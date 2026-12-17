@@ -8,6 +8,7 @@ import (
 
 	"github.com/xuri/excelize/v2"
 
+	"go_tko_service/internal/client"
 	"go_tko_service/internal/dto"
 	"go_tko_service/internal/repository"
 )
@@ -102,8 +103,8 @@ func TestAnalyticsServiceWeekGridAndTotals(t *testing.T) {
 			},
 		}
 
-		svc := NewAnalyticsService(pRepo, aRepo, mRepo, fixedClock{now: now})
-		resp, err := svc.BuildWeekGrid(context.Background(), 0, "2026-12-09")
+		svc := NewAnalyticsService(pRepo, aRepo, mRepo, nil, fixedClock{now: now})
+		resp, err := svc.BuildWeekGrid(context.Background(), 0, "2026-12-09", false)
 		if err != nil {
 			t.Fatalf("BuildWeekGrid error: %v", err)
 		}
@@ -148,8 +149,8 @@ func TestAnalyticsServiceWeekGridAndTotals(t *testing.T) {
 				1: {{ID: 10, Name: "Бульдозер", IsActive: true}},
 			},
 		}
-		svc := NewAnalyticsService(pRepo, aRepo, mRepo, fixedClock{now: now})
-		resp, err := svc.BuildWeekGrid(context.Background(), 1, "2026-12-07")
+		svc := NewAnalyticsService(pRepo, aRepo, mRepo, nil, fixedClock{now: now})
+		resp, err := svc.BuildWeekGrid(context.Background(), 1, "2026-12-07", false)
 		if err != nil {
 			t.Fatalf("BuildWeekGrid error: %v", err)
 		}
@@ -158,6 +159,54 @@ func TestAnalyticsServiceWeekGridAndTotals(t *testing.T) {
 		}
 		if resp.Days[0].MachineryValues["2"] != "4.5" || resp.Days[1].MachineryValues["5"] != "8" {
 			t.Fatalf("unexpected machinery values: d0=%+v d1=%+v", resp.Days[0].MachineryValues, resp.Days[1].MachineryValues)
+		}
+	})
+
+	t.Run("includeAuthor returns day creator only for admin", func(t *testing.T) {
+		createdAt := time.Date(2026, 12, 7, 10, 15, 0, 0, time.UTC)
+		patr := "Иванович"
+		aRepo := &mockAnalyticsRepo{
+			dailyRecords: []repository.AnalyticsRecord{
+				{
+					PolygonID:           1,
+					ReportDate:          "2026-12-07",
+					GarbageTrucksVolume: strPtr("10.000"),
+					CreatedByID:         int64Ptr(42),
+					CreatedAt:           &createdAt,
+					UpdatedAt:           &createdAt,
+				},
+			},
+		}
+		dir := &mockDirClient{
+			users: map[int64]client.User{
+				42: {ID: 42, Lastname: "Иванов", Firstname: "Иван", Patronymic: &patr},
+			},
+		}
+		svc := NewAnalyticsService(pRepo, aRepo, &mockMachineryRepo{}, dir, fixedClock{now: now})
+
+		// Обычный пользователь — без автора и без обращения в directory_service
+		nonAdmin, err := svc.BuildWeekGrid(context.Background(), 1, "2026-12-07", false)
+		if err != nil {
+			t.Fatalf("BuildWeekGrid non-admin error: %v", err)
+		}
+		if dir.userCalls != 0 || nonAdmin.Days[0].CreatedBy != nil || nonAdmin.Days[0].CreatedAt != nil {
+			t.Fatalf("expected no author data for non-admin: calls=%d day0=%+v", dir.userCalls, nonAdmin.Days[0])
+		}
+
+		// Админ — получает ФИО и timestamps
+		adminResp, err := svc.BuildWeekGrid(context.Background(), 1, "2026-12-07", true)
+		if err != nil {
+			t.Fatalf("BuildWeekGrid admin error: %v", err)
+		}
+		if dir.userCalls != 1 {
+			t.Fatalf("expected 1 directory call for admin, got %d", dir.userCalls)
+		}
+		d0 := adminResp.Days[0]
+		if d0.CreatedBy == nil || d0.CreatedBy.ID != 42 || *d0.CreatedBy.Lastname != "Иванов" || *d0.CreatedBy.Firstname != "Иван" || *d0.CreatedBy.Patronymic != "Иванович" {
+			t.Fatalf("unexpected CreatedBy: %+v", d0.CreatedBy)
+		}
+		if d0.CreatedAt == nil || *d0.CreatedAt != "2026-12-07T10:15:00Z" {
+			t.Fatalf("unexpected CreatedAt: %v", d0.CreatedAt)
 		}
 	})
 }
@@ -173,7 +222,7 @@ func TestAnalyticsServiceSaveWeekValidation(t *testing.T) {
 			5: {ID: 5, Name: "Погрузчик", IsActive: true},
 		},
 	}
-	svc := NewAnalyticsService(pRepo, aRepo, mRepo, fixedClock{now: time.Now().UTC()})
+	svc := NewAnalyticsService(pRepo, aRepo, mRepo, nil, fixedClock{now: time.Now().UTC()})
 
 	t.Run("empty days -> 400 tko_empty_payload", func(t *testing.T) {
 		_, err := svc.SaveWeek(context.Background(), map[string]any{"polygon_id": 1, "days": map[string]any{}}, 5)
@@ -298,7 +347,7 @@ func TestAnalyticsServiceCustomPeriodAndSummary(t *testing.T) {
 		},
 	}
 
-	svc := NewAnalyticsService(pRepo, aRepo, &mockMachineryRepo{}, fixedClock{now: now})
+	svc := NewAnalyticsService(pRepo, aRepo, &mockMachineryRepo{}, nil, fixedClock{now: now})
 
 	t.Run("custom period error codes", func(t *testing.T) {
 		_, err := svc.BuildCustomPeriod(context.Background(), 1, "", "2026-12-10")
@@ -363,7 +412,7 @@ func TestAnalyticsServiceCustomPeriodAndSummary(t *testing.T) {
 				{PolygonID: 1, ReportDate: "2026-12-01", Smoke: strPtr("Склон")},
 			},
 		}
-		textOnlySvc := NewAnalyticsService(pRepo, textOnlyRepo, &mockMachineryRepo{}, fixedClock{now: now})
+		textOnlySvc := NewAnalyticsService(pRepo, textOnlyRepo, &mockMachineryRepo{}, nil, fixedClock{now: now})
 		_, _, err = textOnlySvc.ExportXlsx(context.Background(), "2026-12-01", "2026-12-07")
 		assertAPIError(t, err, 400, dto.ErrTkoExportEmpty)
 
@@ -385,7 +434,7 @@ func TestAnalyticsServiceCustomPeriodAndSummary(t *testing.T) {
 				{PolygonID: 1, ReportDate: "2026-12-01", VehicleID: 5, VehicleName: "Работа Бульдозера", WorkSort: 0, Hours: "4.500"},
 			},
 		}
-		exportSvc := NewAnalyticsService(exportPolygons, exportRepo, &mockMachineryRepo{}, fixedClock{now: now})
+		exportSvc := NewAnalyticsService(exportPolygons, exportRepo, &mockMachineryRepo{}, nil, fixedClock{now: now})
 
 		// Ровно 31 день (весь декабрь) -> ok
 		fname, raw, err := exportSvc.ExportXlsx(context.Background(), "2026-12-01", "2026-12-31")
