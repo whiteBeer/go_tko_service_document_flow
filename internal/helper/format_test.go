@@ -183,6 +183,20 @@ func TestUTCDateMath(t *testing.T) {
 		t.Fatalf("ResolveMonday(fallback) = %s, want 2026-12-07", monFallback.Format("2006-01-02"))
 	}
 
+	// Неделя Пт–Чт: четверг 2026-12-10 -> пятница 2026-12-04; пятница 2026-12-11 -> 2026-12-11; понедельник 2026-12-14 -> 2026-12-11
+	if got := ResolveWeekStart("2026-12-10", now, time.Friday).Format("2006-01-02"); got != "2026-12-04" {
+		t.Fatalf("ResolveWeekStart(Thu, Friday) = %s, want 2026-12-04", got)
+	}
+	if got := ResolveWeekStart("2026-12-11", now, time.Friday).Format("2006-01-02"); got != "2026-12-11" {
+		t.Fatalf("ResolveWeekStart(Fri, Friday) = %s, want 2026-12-11", got)
+	}
+	if got := ResolveWeekStart("2026-12-14", now, time.Friday).Format("2006-01-02"); got != "2026-12-11" {
+		t.Fatalf("ResolveWeekStart(Mon, Friday) = %s, want 2026-12-11", got)
+	}
+	if got := ResolveWeekStart("", now, time.Friday).Format("2006-01-02"); got != "2026-12-11" {
+		t.Fatalf("ResolveWeekStart(empty, Friday) = %s, want 2026-12-11", got)
+	}
+
 	// Форматирование суммы без артефактов float64 (12.1 + 12.2 = 24.3, не 24.299999999999997)
 	if got := FormatSumFloat(12.1 + 12.2); got != "24.3" {
 		t.Fatalf("FormatSumFloat(12.1+12.2) = %q, want 24.3", got)

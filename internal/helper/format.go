@@ -471,23 +471,32 @@ func TodayDateUTC(now time.Time) time.Time {
 	return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
 }
 
-// MondayOf возвращает понедельник календарной недели (Пн–Вс), содержащей дату d.
-func MondayOf(d time.Time) time.Time {
-	wd := int(d.Weekday()) // Sunday=0, Monday=1..Saturday=6
-	offset := (wd + 6) % 7 // Monday=0..Sunday=6
+// WeekStartOf возвращает начало 7-дневной недели, стартующей с дня start, содержащей дату d.
+func WeekStartOf(d time.Time, start time.Weekday) time.Time {
+	offset := (int(d.Weekday()) - int(start) + 7) % 7
 	base := time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, d.Location())
 	return base.AddDate(0, 0, -offset)
 }
 
-// ResolveMonday возвращает понедельник недели для переданной даты YYYY-MM-DD (или текущей недели в UTC).
-func ResolveMonday(week string, now time.Time) time.Time {
+// ResolveWeekStart возвращает начало недели (стартующей с дня start) для переданной даты YYYY-MM-DD (или текущей недели в UTC).
+func ResolveWeekStart(week string, now time.Time, start time.Weekday) time.Time {
 	base := TodayDateUTC(now)
 	if s := strings.TrimSpace(week); s != "" {
 		if parsed, ok := ParseStrictDate(s, time.UTC); ok {
 			base = parsed
 		}
 	}
-	return MondayOf(base)
+	return WeekStartOf(base, start)
+}
+
+// MondayOf возвращает понедельник календарной недели (Пн–Вс), содержащей дату d.
+func MondayOf(d time.Time) time.Time {
+	return WeekStartOf(d, time.Monday)
+}
+
+// ResolveMonday возвращает понедельник недели для переданной даты YYYY-MM-DD (или текущей недели в UTC).
+func ResolveMonday(week string, now time.Time) time.Time {
+	return ResolveWeekStart(week, now, time.Monday)
 }
 
 // ResolveMonthStart возвращает первое число месяца для YYYY-MM-DD / YYYY-MM (или текущего месяца в UTC).

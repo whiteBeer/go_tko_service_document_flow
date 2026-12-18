@@ -104,7 +104,7 @@ func TestAnalyticsServiceWeekGridAndTotals(t *testing.T) {
 		}
 
 		svc := NewAnalyticsService(pRepo, aRepo, mRepo, nil, fixedClock{now: now})
-		resp, err := svc.BuildWeekGrid(context.Background(), 0, "2026-12-09", false)
+		resp, err := svc.BuildWeekGrid(context.Background(), 0, "2026-12-09", false, time.Monday)
 		if err != nil {
 			t.Fatalf("BuildWeekGrid error: %v", err)
 		}
@@ -150,7 +150,7 @@ func TestAnalyticsServiceWeekGridAndTotals(t *testing.T) {
 			},
 		}
 		svc := NewAnalyticsService(pRepo, aRepo, mRepo, nil, fixedClock{now: now})
-		resp, err := svc.BuildWeekGrid(context.Background(), 1, "2026-12-07", false)
+		resp, err := svc.BuildWeekGrid(context.Background(), 1, "2026-12-07", false, time.Monday)
 		if err != nil {
 			t.Fatalf("BuildWeekGrid error: %v", err)
 		}
@@ -185,7 +185,7 @@ func TestAnalyticsServiceWeekGridAndTotals(t *testing.T) {
 		svc := NewAnalyticsService(pRepo, aRepo, &mockMachineryRepo{}, dir, fixedClock{now: now})
 
 		// Обычный пользователь — без автора и без обращения в directory_service
-		nonAdmin, err := svc.BuildWeekGrid(context.Background(), 1, "2026-12-07", false)
+		nonAdmin, err := svc.BuildWeekGrid(context.Background(), 1, "2026-12-07", false, time.Monday)
 		if err != nil {
 			t.Fatalf("BuildWeekGrid non-admin error: %v", err)
 		}
@@ -194,7 +194,7 @@ func TestAnalyticsServiceWeekGridAndTotals(t *testing.T) {
 		}
 
 		// Админ — получает ФИО и timestamps
-		adminResp, err := svc.BuildWeekGrid(context.Background(), 1, "2026-12-07", true)
+		adminResp, err := svc.BuildWeekGrid(context.Background(), 1, "2026-12-07", true, time.Monday)
 		if err != nil {
 			t.Fatalf("BuildWeekGrid admin error: %v", err)
 		}
@@ -207,6 +207,25 @@ func TestAnalyticsServiceWeekGridAndTotals(t *testing.T) {
 		}
 		if d0.CreatedAt == nil || *d0.CreatedAt != "2026-12-07T10:15:00Z" {
 			t.Fatalf("unexpected CreatedAt: %v", d0.CreatedAt)
+		}
+	})
+
+	t.Run("friday week start builds Fri-Thu grid with matching weekday labels", func(t *testing.T) {
+		svc := NewAnalyticsService(pRepo, &mockAnalyticsRepo{}, &mockMachineryRepo{}, nil, fixedClock{now: now})
+		// 2026-12-09 (Ср) попадает в неделю Пт 2026-12-04 — Чт 2026-12-10
+		resp, err := svc.BuildWeekGrid(context.Background(), 1, "2026-12-09", false, time.Friday)
+		if err != nil {
+			t.Fatalf("BuildWeekGrid Friday error: %v", err)
+		}
+		if resp.Week != "2026-12-04" || resp.WeekLabel != "04.12 — 10.12" || resp.PrevWeek != "2026-11-27" || resp.NextWeek != "2026-12-11" {
+			t.Fatalf("unexpected Friday week bounds: week=%s label=%s prev=%s next=%s", resp.Week, resp.WeekLabel, resp.PrevWeek, resp.NextWeek)
+		}
+		wantDows := []string{"Пт", "Сб", "Вс", "Пн", "Вт", "Ср", "Чт"}
+		wantDates := []string{"2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10"}
+		for i := range wantDows {
+			if resp.Days[i].Dow != wantDows[i] || resp.Days[i].Date != wantDates[i] {
+				t.Fatalf("day %d = (%s %s), want (%s %s)", i, resp.Days[i].Dow, resp.Days[i].Date, wantDows[i], wantDates[i])
+			}
 		}
 	})
 }

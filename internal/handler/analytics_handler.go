@@ -3,6 +3,8 @@ package handler
 import (
 	"fmt"
 	"net/http"
+	"strings"
+	"time"
 
 	"go_tko_service/internal/middleware"
 	"go_tko_service/internal/service"
@@ -18,11 +20,16 @@ func NewAnalyticsHandler(svc *service.AnalyticsService) *AnalyticsHandler {
 
 func (h *AnalyticsHandler) WeekGrid(w http.ResponseWriter, r *http.Request) {
 	user, _ := middleware.GetUser(r.Context())
+	startWeekday := time.Monday
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("week_start")), "friday") {
+		startWeekday = time.Friday
+	}
 	resp, err := h.svc.BuildWeekGrid(
 		r.Context(),
 		queryInt64(r, "polygon_id"),
 		r.URL.Query().Get("week"),
 		middleware.IsAdmin(user.Roles),
+		startWeekday,
 	)
 	if err != nil {
 		writeError(w, err)

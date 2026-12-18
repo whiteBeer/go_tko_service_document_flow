@@ -71,24 +71,31 @@ func NewAnalyticsService(
 
 // BuildWeekGrid строит недельную сетку по полигону + строки работы техники + итоги за неделю (GET /spa/api/tko/analytics).
 // Если includeAuthor=true (ROLE_ADMIN), дополнительно подтягивает автора создания дня из directory_service.
-func (s *AnalyticsService) BuildWeekGrid(ctx context.Context, polygonID int64, week string, includeAuthor bool) (*dto.AnalyticsWeekGridResponse, error) {
+// startWeekday задаёт день начала 7-дневной недели (по умолчанию time.Monday, для /tko-fill — time.Friday).
+func (s *AnalyticsService) BuildWeekGrid(
+	ctx context.Context,
+	polygonID int64,
+	week string,
+	includeAuthor bool,
+	startWeekday time.Weekday,
+) (*dto.AnalyticsWeekGridResponse, error) {
 	polygons, selected, err := s.resolveActivePolygons(ctx, polygonID)
 	if err != nil {
 		return nil, err
 	}
 
-	monday := helper.ResolveMonday(week, s.clock.Now())
-	sunday := monday.AddDate(0, 0, 6)
+	weekStart := helper.ResolveWeekStart(week, s.clock.Now(), startWeekday)
+	weekEnd := weekStart.AddDate(0, 0, 6)
 
-	days, machineryRows, totals, err := s.buildDaysAndTotals(ctx, selected, monday, includeAuthor)
+	days, machineryRows, totals, err := s.buildDaysAndTotals(ctx, selected, weekStart, includeAuthor)
 	if err != nil {
 		return nil, err
 	}
 
 	filledByPolygon, err := s.analyticsRepo.CountFilledDaysByPolygon(
 		ctx,
-		monday.Format("2006-01-02"),
-		sunday.Format("2006-01-02"),
+		weekStart.Format("2006-01-02"),
+		weekEnd.Format("2006-01-02"),
 	)
 	if err != nil {
 		return nil, err
@@ -108,10 +115,10 @@ func (s *AnalyticsService) BuildWeekGrid(ctx context.Context, polygonID int64, w
 	return &dto.AnalyticsWeekGridResponse{
 		Polygons:          polygonRefs,
 		SelectedPolygonID: selectedID,
-		Week:              monday.Format("2006-01-02"),
-		WeekLabel:         fmt.Sprintf("%s — %s", monday.Format("02.01"), sunday.Format("02.01")),
-		PrevWeek:          monday.AddDate(0, 0, -7).Format("2006-01-02"),
-		NextWeek:          monday.AddDate(0, 0, 7).Format("2006-01-02"),
+		Week:              weekStart.Format("2006-01-02"),
+		WeekLabel:         fmt.Sprintf("%s — %s", weekStart.Format("02.01"), weekEnd.Format("02.01")),
+		PrevWeek:          weekStart.AddDate(0, 0, -7).Format("2006-01-02"),
+		NextWeek:          weekStart.AddDate(0, 0, 7).Format("2006-01-02"),
 		Metrics:           dto.TkoMetrics,
 		MachineryRows:     machineryRows,
 		Days:              days,
@@ -816,7 +823,7 @@ func (s *AnalyticsService) resolveActivePolygons(ctx context.Context, polygonID 
 func (s *AnalyticsService) buildDaysAndTotals(
 	ctx context.Context,
 	polygon *repository.Polygon,
-	monday time.Time,
+	weekStart time.Time,
 	includeAuthor bool,
 ) ([]dto.AnalyticsDay, []dto.AnalyticsMachineryRow, map[string]string, error) {
 	byDate := make(map[string]repository.AnalyticsRecord)
@@ -824,8 +831,8 @@ func (s *AnalyticsService) buildDaysAndTotals(
 	machineryRows := make([]dto.AnalyticsMachineryRow, 0)
 
 	if polygon != nil {
-		fromDate := monday.Format("2006-01-02")
-		toDate := monday.AddDate(0, 0, 6).Format("2006-01-02")
+		fromDate := weekStart.Format("2006-01-02")
+		toDate := weekStart.AddDate(0, 0, 6).Format("2006-01-02")
 
 		records, err := s.analyticsRepo.FindByPolygonAndDateRange(ctx, polygon.ID, fromDate, toDate)
 		if err != nil {
@@ -929,8 +936,9 @@ func (s *AnalyticsService) buildDaysAndTotals(
 	counts := make(map[string]int, len(dto.TkoMetrics))
 
 	for i := 0; i < 7; i++ {
-		date := monday.AddDate(0, 0, i)
+		date := weekStart.AddDate(0, 0, i)
 		key := date.Format("2006-01-02")
+		dowIdx := (int(date.Weekday()) + 6) % 7
 		rec, hasRec := byDate[key]
 
 		values := make(map[string]string, len(dto.TkoMetrics))
@@ -971,7 +979,7 @@ func (s *AnalyticsService) buildDaysAndTotals(
 
 		day := dto.AnalyticsDay{
 			Date:            key,
-			Dow:             dto.TkoDOW[i],
+			Dow:             dto.TkoDOW[dowIdx],
 			Short:           date.Format("02.01"),
 			Values:          values,
 			MachineryValues: machVals,
