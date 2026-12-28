@@ -39,6 +39,9 @@ func (m *mockAnalyticsRepo) FindMachineryWorksByDateRange(context.Context, strin
 func (m *mockAnalyticsRepo) CountFilledDaysByPolygon(context.Context, string, string) (map[int64]int, error) {
 	return m.filledByPolygon, nil
 }
+func (m *mockAnalyticsRepo) FindFilledDaysByPolygon(context.Context, string, string) ([]repository.FilledDayRecord, error) {
+	return nil, nil
+}
 func (m *mockAnalyticsRepo) FindMinMaxReportDates(context.Context) (*string, *string, error) {
 	return m.minDate, m.maxDate, nil
 }

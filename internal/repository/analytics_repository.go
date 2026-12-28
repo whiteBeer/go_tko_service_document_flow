@@ -32,6 +32,28 @@ type AnalyticsRecord struct {
 	UpdatedAt   *time.Time
 }
 
+// FilledDayRecord — полигон и дата (YYYY-MM-DD), за которую есть хотя бы одно заполненное значение.
+type FilledDayRecord struct {
+	PolygonID  int64
+	ReportDate string
+}
+
+const filledTkoMetricsCondition = `(
+	garbage_trucks_volume IS NOT NULL
+	OR garbage_trucks_weight IS NOT NULL
+	OR containers_volume IS NOT NULL
+	OR scrap_trucks_volume IS NOT NULL
+	OR containers_scrap_weight IS NOT NULL
+	OR vegetation_volume IS NOT NULL
+	OR construction_volume IS NOT NULL
+	OR terminal_volume IS NOT NULL
+	OR machinery_work IS NOT NULL
+	OR NULLIF(btrim(smoke), '') IS NOT NULL
+	OR NULLIF(btrim(fire_without_mchs), '') IS NOT NULL
+	OR NULLIF(btrim(fire_with_mchs), '') IS NOT NULL
+	OR NULLIF(btrim(irrigation), '') IS NOT NULL
+)`
+
 // MetricRaw возвращает сырое значение метрики по ключу (для циклов по TkoMetrics).
 func (r *AnalyticsRecord) MetricRaw(key string) *string {
 	switch key {
@@ -65,7 +87,7 @@ func (r *AnalyticsRecord) MetricRaw(key string) *string {
 }
 
 // AnalyticsAggRow — агрегированная строка (неделя + полигон).
-// Числовые метрики — SUM (nullable *float64), текстовые — COUNT(NULLIF(btrim(...), '')).
+// Числовые метрики — SUM (nullable *float64), текстовые — COUNT(NULLIF(btrim(...), ”)).
 type AnalyticsAggRow struct {
 	Bucket    string
 	PolygonID int64
@@ -392,21 +414,7 @@ func (r *AnalyticsRepository) CountFilledDaysByPolygon(
 		SELECT polygon_id, COUNT(*)::int
 		FROM analytics_tko
 		WHERE report_date BETWEEN $1::date AND $2::date
-		  AND (
-		      garbage_trucks_volume IS NOT NULL
-		      OR garbage_trucks_weight IS NOT NULL
-		      OR containers_volume IS NOT NULL
-		      OR scrap_trucks_volume IS NOT NULL
-		      OR containers_scrap_weight IS NOT NULL
-		      OR vegetation_volume IS NOT NULL
-		      OR construction_volume IS NOT NULL
-		      OR terminal_volume IS NOT NULL
-		      OR machinery_work IS NOT NULL
-		      OR NULLIF(btrim(smoke), '') IS NOT NULL
-		      OR NULLIF(btrim(fire_without_mchs), '') IS NOT NULL
-		      OR NULLIF(btrim(fire_with_mchs), '') IS NOT NULL
-		      OR NULLIF(btrim(irrigation), '') IS NOT NULL
-		  )
+		  AND `+filledTkoMetricsCondition+`
 		GROUP BY polygon_id
 	`, fromDate, toDate)
 	if err != nil {
@@ -422,6 +430,34 @@ func (r *AnalyticsRepository) CountFilledDaysByPolygon(
 			return nil, err
 		}
 		result[polygonID] = cnt
+	}
+	return result, rows.Err()
+}
+
+// FindFilledDaysByPolygon возвращает уникальные пары (полигон, дата) с заполненными данными за диапазон дат.
+func (r *AnalyticsRepository) FindFilledDaysByPolygon(
+	ctx context.Context,
+	fromDate, toDate string,
+) ([]FilledDayRecord, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT DISTINCT polygon_id, to_char(report_date, 'YYYY-MM-DD') AS report_date_text
+		FROM analytics_tko
+		WHERE report_date BETWEEN $1::date AND $2::date
+		  AND `+filledTkoMetricsCondition+`
+		ORDER BY polygon_id, report_date_text
+	`, fromDate, toDate)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var result []FilledDayRecord
+	for rows.Next() {
+		var rec FilledDayRecord
+		if err := rows.Scan(&rec.PolygonID, &rec.ReportDate); err != nil {
+			return nil, err
+		}
+		result = append(result, rec)
 	}
 	return result, rows.Err()
 }
