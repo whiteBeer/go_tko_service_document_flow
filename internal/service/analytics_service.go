@@ -18,8 +18,8 @@ import (
 
 const (
 	summaryDefaultLimit = 3
-	summaryMaxLimit     = 12
-	customPeriodMaxDays = 84
+	summaryMaxLimit     = 26
+	customPeriodMaxDays = 182
 	exportPeriodMaxDays = 31
 )
 
@@ -511,7 +511,7 @@ func (s *AnalyticsService) BuildWeekSummary(ctx context.Context, week string) (*
 	}, nil
 }
 
-// BuildCustomPeriod возвращает суточную сетку за произвольный период (макс. 84 дня).
+// BuildCustomPeriod возвращает суточную сетку за произвольный период (макс. 182 дня).
 func (s *AnalyticsService) BuildCustomPeriod(
 	ctx context.Context,
 	polygonID int64,

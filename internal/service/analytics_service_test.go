@@ -384,17 +384,17 @@ func TestAnalyticsServiceCustomPeriodAndSummary(t *testing.T) {
 		_, err = svc.BuildCustomPeriod(context.Background(), 1, "2026-12-12", "2026-12-10")
 		assertAPIError(t, err, 400, dto.ErrInvalidDateRange)
 
-		// 85 дней -> period_too_long + maxDays: 84
-		_, err = svc.BuildCustomPeriod(context.Background(), 1, "2026-01-01", "2026-03-26")
+		// 183 дня -> period_too_long + maxDays: 182
+		_, err = svc.BuildCustomPeriod(context.Background(), 1, "2026-01-01", "2026-07-02")
 		assertAPIError(t, err, 400, dto.ErrPeriodTooLong)
-		if err.(*dto.APIError).Extra["maxDays"] != 84 {
-			t.Fatalf("expected maxDays=84, got %+v", err.(*dto.APIError).Extra)
+		if err.(*dto.APIError).Extra["maxDays"] != 182 {
+			t.Fatalf("expected maxDays=182, got %+v", err.(*dto.APIError).Extra)
 		}
 
-		// 84 дня -> ok
-		resp, err := svc.BuildCustomPeriod(context.Background(), 1, "2026-01-01", "2026-03-25")
-		if err != nil || len(resp.Days) != 84 {
-			t.Fatalf("expected 84 days, got len=%d err=%v", len(resp.Days), err)
+		// 182 дня -> ok
+		resp, err := svc.BuildCustomPeriod(context.Background(), 1, "2026-01-01", "2026-07-01")
+		if err != nil || len(resp.Days) != 182 {
+			t.Fatalf("expected 182 days, got len=%d err=%v", len(resp.Days), err)
 		}
 	})
 
