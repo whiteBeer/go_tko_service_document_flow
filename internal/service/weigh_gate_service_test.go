@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -19,7 +21,8 @@ func TestWeighGateServiceRecordWeighing(t *testing.T) {
 	}
 	vRepo := &mockVehicleRepo{plateMatchID: &matchedVehicle}
 	wRepo := &mockWeighingRepo{createdID: 555}
-	svc := NewWeighGateService(pRepo, vRepo, wRepo, fixedClock{now: now})
+	storage := &mockPhotoStorage{}
+	svc := NewWeighGateService(pRepo, vRepo, wRepo, storage, fixedClock{now: now})
 
 	t.Run("creates weighing with truncated timestamp and matched vehicle", func(t *testing.T) {
 		status, resp, err := svc.RecordWeighing(context.Background(), "1", map[string]any{
@@ -95,6 +98,58 @@ func TestWeighGateServiceRecordWeighing(t *testing.T) {
 		}
 		if !pRepo.hbCalled || pRepo.hbOnline || pRepo.hbCamera || pRepo.hbScale {
 			t.Fatalf("when online=false, camera and scale must be false: online=%v cam=%v scale=%v", pRepo.hbOnline, pRepo.hbCamera, pRepo.hbScale)
+		}
+	})
+
+	t.Run("uploads valid jpeg photo to MinIO and degrades gracefully on errors", func(t *testing.T) {
+		// Минимальный валидный JPEG-заголовок (достаточно для http.DetectContentType -> image/jpeg)
+		jpegBytes := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00}
+		b64 := base64.StdEncoding.EncodeToString(jpegBytes)
+
+		status, _, err := svc.RecordWeighing(context.Background(), "1", map[string]any{
+			"plate":       "UNKNOWN",
+			"weightKg":    16340,
+			"weighedAt":   "2026-12-11T08:15:59Z",
+			"photoBase64": b64,
+		})
+		if err != nil || status != 201 {
+			t.Fatalf("expected 201, got status=%d err=%v", status, err)
+		}
+		if wRepo.createdRow.photoKey == nil || len(storage.objects[*wRepo.createdRow.photoKey]) != len(jpegBytes) {
+			t.Fatalf("expected uploaded photo in MinIO, photoKey=%v", wRepo.createdRow.photoKey)
+		}
+
+		// Ошибка MinIO не должна ломать запись взвешивания
+		storage.uploadErr = errors.New("minio down")
+		status, _, err = svc.RecordWeighing(context.Background(), "1", map[string]any{
+			"plate":       "UNKNOWN",
+			"weightKg":    16340,
+			"weighedAt":   "2026-12-11T08:16:59Z",
+			"photoBase64": b64,
+		})
+		storage.uploadErr = nil
+		if err != nil || status != 201 {
+			t.Fatalf("weighing must still succeed when MinIO fails: status=%d err=%v", status, err)
+		}
+		if wRepo.createdRow.photoKey != nil {
+			t.Fatalf("expected nil photoKey when upload fails, got %q", *wRepo.createdRow.photoKey)
+		}
+
+		// При гонке дубликата (предпроверка не нашла, но INSERT вернул ErrUniqueViolation) загруженное фото удаляется
+		wRepo.createErr = repository.ErrUniqueViolation
+		prevDeletes := len(storage.deletedKeys)
+		status, resp, err := svc.RecordWeighing(context.Background(), "1", map[string]any{
+			"plate":       "UNKNOWN",
+			"weightKg":    16340,
+			"weighedAt":   "2026-12-11T08:17:59Z",
+			"photoBase64": b64,
+		})
+		wRepo.createErr = nil
+		if err != nil || status != 200 || !resp.Duplicate {
+			t.Fatalf("expected 200 duplicate, got status=%d resp=%+v err=%v", status, resp, err)
+		}
+		if len(storage.deletedKeys) != prevDeletes+1 {
+			t.Fatalf("expected orphan photo cleanup on unique violation, deletedKeys=%v", storage.deletedKeys)
 		}
 	})
 }

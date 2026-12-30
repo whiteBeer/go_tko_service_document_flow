@@ -55,6 +55,7 @@ type VehicleItem struct {
 	Model               *string           `json:"model"`
 	Type                *string           `json:"type"`
 	Volume              *float64          `json:"volume"`
+	NetWeight           *float64          `json:"net_weight"`
 	CompactionRatio     *float64          `json:"compaction_ratio"`
 	FuelConsumptionNorm *float64          `json:"fuel_consumption_norm"`
 	PlannedWriteOff     *string           `json:"planned_write_off"`

@@ -41,8 +41,23 @@ func NewApp(cfg *config.Config, db *pgxpool.Pool) (*App, error) {
 
 	dirClient := client.NewHTTPDirectoryClient(cfg.DirectoryURL, cfg.DirectoryServiceToken)
 
-	weighGateSvc := service.NewWeighGateService(polygonRepo, vehicleRepo, weighingRepo, cfg.Clock)
-	polygonSvc := service.NewPolygonService(polygonRepo, weighingRepo, cfg.WeighGateAPIKey, cfg.Clock)
+	var photoStorage service.WeighingPhotoStorage
+	if cfg.MinioEndpoint != "" {
+		minioSvc, err := service.NewMinioService(
+			cfg.MinioEndpoint,
+			cfg.MinioAccessKeyID,
+			cfg.MinioSecretAccessKey,
+			cfg.MinioUseSSL,
+			cfg.MinioWeighingBucket,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("failed to init minio service: %w", err)
+		}
+		photoStorage = minioSvc
+	}
+
+	weighGateSvc := service.NewWeighGateService(polygonRepo, vehicleRepo, weighingRepo, photoStorage, cfg.Clock)
+	polygonSvc := service.NewPolygonService(polygonRepo, weighingRepo, vehicleRepo, photoStorage, cfg.WeighGateAPIKey, cfg.Clock)
 	orgSvc := service.NewOrganizationService(orgRepo, dirClient, cfg.Clock)
 	vehicleSvc := service.NewVehicleService(vehicleRepo, polygonRepo, orgRepo, dirClient, cfg.Clock)
 	machinerySvc := service.NewMachineryVehicleService(machineryRepo, polygonRepo, cfg.Clock)

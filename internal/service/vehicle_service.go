@@ -183,6 +183,7 @@ func (s *VehicleService) Update(ctx context.Context, id int64, body map[string]a
 		Model:               existing.Model,
 		Type:                existing.Type,
 		Volume:              floatPtrToNumericStr(existing.Volume),
+		NetWeight:           floatPtrToNumericStr(existing.NetWeight),
 		CompactionRatio:     floatPtrToNumericStr(existing.CompactionRatio),
 		FuelConsumptionNorm: floatPtrToNumericStr(existing.FuelConsumptionNorm),
 		PlannedWriteOff:     existing.PlannedWriteOff,
@@ -354,6 +355,13 @@ func (s *VehicleService) applyBody(
 			return dto.BadRequest(dto.ErrVehicleInvalidNumber)
 		}
 		in.Volume = val
+	}
+	if hasKey(body, "net_weight") {
+		val, ok := helper.ParseVehicleDecimal(body["net_weight"])
+		if !ok {
+			return dto.BadRequest(dto.ErrVehicleInvalidNumber)
+		}
+		in.NetWeight = val
 	}
 	if hasKey(body, "compaction_ratio") {
 		val, ok := helper.ParseVehicleDecimal(body["compaction_ratio"])
@@ -571,6 +579,7 @@ func (s *VehicleService) presentVehicles(ctx context.Context, vehicles []reposit
 			Model:               v.Model,
 			Type:                v.Type,
 			Volume:              v.Volume,
+			NetWeight:           v.NetWeight,
 			CompactionRatio:     v.CompactionRatio,
 			FuelConsumptionNorm: v.FuelConsumptionNorm,
 			PlannedWriteOff:     v.PlannedWriteOff,

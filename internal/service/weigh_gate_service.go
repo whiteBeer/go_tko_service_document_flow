@@ -2,7 +2,13 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -12,7 +18,11 @@ import (
 	"go_tko_service/internal/repository"
 )
 
-const maxWeighingWeightKg = 2_000_000_000
+const (
+	maxWeighingWeightKg      = 2_000_000_000
+	maxWeighingPhotoBytes    = 2 * 1024 * 1024 // 2 MiB декодированного изображения
+	maxWeighingPhotoBase64   = 3 * 1024 * 1024 // с запасом под ~33% overhead base64
+)
 
 type weighGatePolygonRepo interface {
 	FindByID(ctx context.Context, id int64) (*repository.Polygon, error)
@@ -26,13 +36,14 @@ type weighGateVehicleRepo interface {
 
 type weighGateWeighingRepo interface {
 	FindDuplicateID(ctx context.Context, polygonID int64, plate string, weightKg int, weighedAtUTC time.Time) (int64, bool, error)
-	CreateAndMarkOnline(ctx context.Context, polygonID int64, vehicleID *int64, plate string, weightKg int, weighedAtUTC time.Time, nowUTC time.Time) (int64, error)
+	CreateAndMarkOnline(ctx context.Context, polygonID int64, vehicleID *int64, plate string, weightKg int, weighedAtUTC time.Time, photoKey *string, nowUTC time.Time) (int64, error)
 }
 
 type WeighGateService struct {
 	polygonRepo  weighGatePolygonRepo
 	vehicleRepo  weighGateVehicleRepo
 	weighingRepo weighGateWeighingRepo
+	photoStorage WeighingPhotoStorage
 	clock        helper.Clock
 }
 
@@ -40,12 +51,14 @@ func NewWeighGateService(
 	polygonRepo weighGatePolygonRepo,
 	vehicleRepo weighGateVehicleRepo,
 	weighingRepo weighGateWeighingRepo,
+	photoStorage WeighingPhotoStorage,
 	clock helper.Clock,
 ) *WeighGateService {
 	return &WeighGateService{
 		polygonRepo:  polygonRepo,
 		vehicleRepo:  vehicleRepo,
 		weighingRepo: weighingRepo,
+		photoStorage: photoStorage,
 		clock:        clock,
 	}
 }
@@ -139,9 +152,28 @@ func (s *WeighGateService) RecordWeighing(
 		return 0, dto.WeighGateWeighingResponse{}, err
 	}
 
+	var photoKey *string
+	if rawPhoto, hasPhoto := body["photoBase64"]; hasPhoto && rawPhoto != nil && s.photoStorage != nil {
+		if photoBytes, contentType, ok := decodeWeighingPhoto(rawPhoto); !ok {
+			slog.Warn("weigh-gate: некорректное фото взвешивания, сохраняем без фото", "polygon_id", polygon.ID, "plate", plate)
+		} else {
+			key := buildWeighingPhotoKey(polygon.ID, weighedAt, contentType)
+			if upErr := s.photoStorage.UploadPhoto(ctx, key, photoBytes, contentType); upErr != nil {
+				slog.Warn("weigh-gate: не удалось загрузить фото в MinIO, сохраняем без фото", "polygon_id", polygon.ID, "plate", plate, "error", upErr)
+			} else {
+				photoKey = &key
+			}
+		}
+	}
+
 	newID, err := s.weighingRepo.CreateAndMarkOnline(
-		ctx, polygon.ID, vehicleID, plate, weightKg, weighedAt, s.clock.Now(),
+		ctx, polygon.ID, vehicleID, plate, weightKg, weighedAt, photoKey, s.clock.Now(),
 	)
+	if err != nil && photoKey != nil && s.photoStorage != nil {
+		if delErr := s.photoStorage.DeletePhoto(ctx, *photoKey); delErr != nil {
+			slog.Warn("weigh-gate: не удалось удалить осиротевшее фото из MinIO", "photo_key", *photoKey, "error", delErr)
+		}
+	}
 	if errors.Is(err, repository.ErrUniqueViolation) {
 		// Гонка между двумя параллельными запросами с одним и тем же взвешиванием
 		dupID, found, _ := s.weighingRepo.FindDuplicateID(ctx, polygon.ID, plate, weightKg, weighedAt)
@@ -189,4 +221,48 @@ func (s *WeighGateService) Heartbeat(ctx context.Context, polygonIDRaw string, b
 		return err
 	}
 	return nil
+}
+
+func decodeWeighingPhoto(raw any) ([]byte, string, bool) {
+	str, ok := raw.(string)
+	if !ok {
+		return nil, "", false
+	}
+	s := strings.TrimSpace(str)
+	if s == "" {
+		return nil, "", false
+	}
+	if strings.HasPrefix(s, "data:") {
+		if idx := strings.Index(s, ","); idx != -1 {
+			s = strings.TrimSpace(s[idx+1:])
+		}
+	}
+	if len(s) == 0 || len(s) > maxWeighingPhotoBase64 {
+		return nil, "", false
+	}
+	data, err := base64.StdEncoding.DecodeString(s)
+	if err != nil || len(data) == 0 || len(data) > maxWeighingPhotoBytes {
+		return nil, "", false
+	}
+	ct := http.DetectContentType(data)
+	switch ct {
+	case "image/jpeg", "image/png", "image/webp":
+		return data, ct, true
+	default:
+		return nil, "", false
+	}
+}
+
+func buildWeighingPhotoKey(polygonID int64, weighedAt time.Time, contentType string) string {
+	ext := "jpg"
+	switch contentType {
+	case "image/png":
+		ext = "png"
+	case "image/webp":
+		ext = "webp"
+	}
+	var rnd [6]byte
+	_, _ = rand.Read(rnd[:])
+	u := weighedAt.UTC()
+	return fmt.Sprintf("polygons/%d/%s/%d_%s.%s", polygonID, u.Format("2006-01-02"), u.UnixMilli(), hex.EncodeToString(rnd[:]), ext)
 }

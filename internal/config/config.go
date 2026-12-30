@@ -31,6 +31,12 @@ type Config struct {
 	DirectoryServiceToken string
 	SourcePGDSN           string
 
+	MinioEndpoint        string
+	MinioAccessKeyID     string
+	MinioSecretAccessKey string
+	MinioUseSSL          bool
+	MinioWeighingBucket  string
+
 	Clock helper.Clock
 }
 
@@ -54,6 +60,12 @@ func Load() *Config {
 		DirectoryURL:          strings.TrimRight(getEnv("DIRECTORY_URL", "http://directory_service:8093"), "/"),
 		DirectoryServiceToken: getEnv("DIRECTORY_SERVICE_TOKEN", ""),
 		SourcePGDSN:           getEnv("SOURCE_PG_DSN", ""),
+
+		MinioEndpoint:        strings.TrimSpace(getEnv("MINIO_ENDPOINT", "")),
+		MinioAccessKeyID:     getEnv("MINIO_ACCESS_KEY", "minioadmin"),
+		MinioSecretAccessKey: getEnv("MINIO_SECRET_KEY", "minioadmin"),
+		MinioUseSSL:          getEnvAsBool("MINIO_USE_SSL", false),
+		MinioWeighingBucket:  strings.TrimSpace(getEnv("MINIO_TKO_WEIGHING_BUCKET", "tko-weighing")),
 
 		Clock: helper.NewClock(),
 	}
@@ -138,6 +150,14 @@ func getEnv(key, fallback string) string {
 func getEnvAsInt(key string, fallback int) int {
 	valueStr := getEnv(key, "")
 	if value, err := strconv.Atoi(valueStr); err == nil {
+		return value
+	}
+	return fallback
+}
+
+func getEnvAsBool(key string, fallback bool) bool {
+	valueStr := getEnv(key, "")
+	if value, err := strconv.ParseBool(valueStr); err == nil {
 		return value
 	}
 	return fallback

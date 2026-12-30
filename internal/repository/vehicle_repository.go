@@ -21,6 +21,7 @@ type Vehicle struct {
 	Model               *string
 	Type                *string
 	Volume              *float64
+	NetWeight           *float64
 	CompactionRatio     *float64
 	FuelConsumptionNorm *float64
 	PlannedWriteOff      *string
@@ -40,6 +41,7 @@ type VehicleWriteInput struct {
 	Model               *string
 	Type                *string
 	Volume              *string // NUMERIC(14,3) в строковом формате "0.000"
+	NetWeight           *string
 	CompactionRatio     *string
 	FuelConsumptionNorm *string
 	PlannedWriteOff     *string // "YYYY-MM-DD"
@@ -81,6 +83,7 @@ const vehicleSelectCols = `
 	v.model,
 	v.type,
 	v.volume::double precision,
+	v.net_weight::double precision,
 	v.compaction_ratio::double precision,
 	v.fuel_consumption_norm::double precision,
 	to_char(v.planned_write_off, 'YYYY-MM-DD'),
@@ -103,6 +106,7 @@ func scanVehicle(row pgx.Row) (*Vehicle, error) {
 		&v.Model,
 		&v.Type,
 		&v.Volume,
+		&v.NetWeight,
 		&v.CompactionRatio,
 		&v.FuelConsumptionNorm,
 		&v.PlannedWriteOff,
@@ -308,19 +312,19 @@ func (r *VehicleRepository) Create(ctx context.Context, in VehicleWriteInput) (*
 	err = tx.QueryRow(ctx, `
 		INSERT INTO vehicles (
 			license_number, model, type,
-			volume, compaction_ratio, fuel_consumption_norm,
+			volume, net_weight, compaction_ratio, fuel_consumption_norm,
 			planned_write_off, organization_id, driver_id,
 			status, created_by_id, updated_by_id, created_at, updated_at
 		) VALUES (
 			$1, $2, $3,
-			$4::numeric(14,3), $5::numeric(14,3), $6::numeric(14,3),
-			$7::date, $8, $9,
-			$10, $11, $12, $13, $14
+			$4::numeric(14,3), $5::numeric(14,3), $6::numeric(14,3), $7::numeric(14,3),
+			$8::date, $9, $10,
+			$11, $12, $13, $14, $15
 		)
 		RETURNING id
 	`,
 		in.LicenseNumber, in.Model, in.Type,
-		in.Volume, in.CompactionRatio, in.FuelConsumptionNorm,
+		in.Volume, in.NetWeight, in.CompactionRatio, in.FuelConsumptionNorm,
 		in.PlannedWriteOff, in.OrganizationID, in.DriverID,
 		in.Status, in.ActorID, in.ActorID, nowSec, nowSec,
 	).Scan(&id)
@@ -362,18 +366,19 @@ func (r *VehicleRepository) Update(ctx context.Context, id int64, in VehicleWrit
 		    model = $2,
 		    type = $3,
 		    volume = $4::numeric(14,3),
-		    compaction_ratio = $5::numeric(14,3),
-		    fuel_consumption_norm = $6::numeric(14,3),
-		    planned_write_off = $7::date,
-		    organization_id = $8,
-		    driver_id = $9,
-		    status = $10,
-		    updated_by_id = $11,
-		    updated_at = $12
-		WHERE id = $13
+		    net_weight = $5::numeric(14,3),
+		    compaction_ratio = $6::numeric(14,3),
+		    fuel_consumption_norm = $7::numeric(14,3),
+		    planned_write_off = $8::date,
+		    organization_id = $9,
+		    driver_id = $10,
+		    status = $11,
+		    updated_by_id = $12,
+		    updated_at = $13
+		WHERE id = $14
 	`,
 		in.LicenseNumber, in.Model, in.Type,
-		in.Volume, in.CompactionRatio, in.FuelConsumptionNorm,
+		in.Volume, in.NetWeight, in.CompactionRatio, in.FuelConsumptionNorm,
 		in.PlannedWriteOff, in.OrganizationID, in.DriverID,
 		in.Status, in.ActorID, nowSec, id,
 	)

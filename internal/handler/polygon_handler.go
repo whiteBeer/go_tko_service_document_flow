@@ -1,7 +1,10 @@
 package handler
 
 import (
+	"fmt"
+	"io"
 	"net/http"
+	"strconv"
 
 	"go_tko_service/internal/dto"
 	"go_tko_service/internal/middleware"
@@ -88,6 +91,41 @@ func (h *PolygonHandler) ListWeighings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (h *PolygonHandler) UpdateWeighing(w http.ResponseWriter, r *http.Request) {
+	id := urlParamInt64(r, "id")
+	body, err := decodeJSONObject(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	item, err := h.svc.UpdateWeighing(r.Context(), id, body)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, dto.WeighingDetailResponse{Data: *item})
+}
+
+func (h *PolygonHandler) GetWeighingPhoto(w http.ResponseWriter, r *http.Request) {
+	id := urlParamInt64(r, "id")
+	reader, size, contentType, err := h.svc.GetWeighingPhoto(r.Context(), id)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	defer func() { _ = reader.Close() }()
+
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename="weighing-%d.jpg"`, id))
+	if size > 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, reader)
 }
 
 func (h *PolygonHandler) DeleteWeighing(w http.ResponseWriter, r *http.Request) {

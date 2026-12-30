@@ -27,9 +27,11 @@ type WeighingRow struct {
 	VehicleLicenseNumber *string
 	VehicleModel         *string
 	VehicleType          *string
+	VehicleVolume        *float64
 	VehicleStatus        *string
 	Plate                string
 	WeightKg             int
+	PhotoKey             *string
 	WeighedAt            time.Time
 	CreatedAt            time.Time
 }
@@ -133,6 +135,7 @@ func (r *WeighingRepository) CreateAndMarkOnline(
 	plate string,
 	weightKg int,
 	weighedAtUTC time.Time,
+	photoKey *string,
 	nowUTC time.Time,
 ) (int64, error) {
 	tx, err := r.db.Begin(ctx)
@@ -144,10 +147,10 @@ func (r *WeighingRepository) CreateAndMarkOnline(
 	nowSec := nowUTC.UTC().Truncate(time.Second)
 	var id int64
 	err = tx.QueryRow(ctx, `
-		INSERT INTO weighings (polygon_id, vehicle_id, plate, weight_kg, weighed_at, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO weighings (polygon_id, vehicle_id, plate, weight_kg, weighed_at, photo_key, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		RETURNING id
-	`, polygonID, vehicleID, plate, weightKg, weighedAtUTC.UTC().Truncate(time.Second), nowSec).Scan(&id)
+	`, polygonID, vehicleID, plate, weightKg, weighedAtUTC.UTC().Truncate(time.Second), photoKey, nowSec).Scan(&id)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return 0, ErrUniqueViolation
@@ -229,9 +232,11 @@ func (r *WeighingRepository) FindPage(ctx context.Context, page, limit int, f We
 		       v.license_number,
 		       v.model,
 		       v.type,
+		       v.volume::double precision,
 		       v.status,
 		       w.plate,
 		       w.weight_kg,
+		       w.photo_key,
 		       w.weighed_at,
 		       w.created_at
 		FROM weighings w
@@ -259,9 +264,11 @@ func (r *WeighingRepository) FindPage(ctx context.Context, page, limit int, f We
 			&row.VehicleLicenseNumber,
 			&row.VehicleModel,
 			&row.VehicleType,
+			&row.VehicleVolume,
 			&row.VehicleStatus,
 			&row.Plate,
 			&row.WeightKg,
+			&row.PhotoKey,
 			&row.WeighedAt,
 			&row.CreatedAt,
 		); err != nil {
@@ -283,13 +290,80 @@ func (r *WeighingRepository) FindPage(ctx context.Context, page, limit int, f We
 	}, nil
 }
 
-func (r *WeighingRepository) Delete(ctx context.Context, id int64) error {
-	tag, err := r.db.Exec(ctx, `DELETE FROM weighings WHERE id = $1`, id)
+func (r *WeighingRepository) FindByID(ctx context.Context, id int64) (*WeighingRow, error) {
+	var row WeighingRow
+	err := r.db.QueryRow(ctx, `
+		SELECT w.id,
+		       w.polygon_id,
+		       p.name,
+		       w.vehicle_id,
+		       v.license_number,
+		       v.model,
+		       v.type,
+		       v.volume::double precision,
+		       v.status,
+		       w.plate,
+		       w.weight_kg,
+		       w.photo_key,
+		       w.weighed_at,
+		       w.created_at
+		FROM weighings w
+		JOIN polygons p ON p.id = w.polygon_id
+		LEFT JOIN vehicles v ON v.id = w.vehicle_id
+		WHERE w.id = $1
+	`, id).Scan(
+		&row.ID,
+		&row.PolygonID,
+		&row.PolygonName,
+		&row.VehicleID,
+		&row.VehicleLicenseNumber,
+		&row.VehicleModel,
+		&row.VehicleType,
+		&row.VehicleVolume,
+		&row.VehicleStatus,
+		&row.Plate,
+		&row.WeightKg,
+		&row.PhotoKey,
+		&row.WeighedAt,
+		&row.CreatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
-		return err
+		return nil, err
+	}
+	return &row, nil
+}
+
+func (r *WeighingRepository) Update(ctx context.Context, id int64, plate string, vehicleID *int64, weightKg int) (*WeighingRow, error) {
+	tag, err := r.db.Exec(ctx, `
+		UPDATE weighings
+		SET plate = $1,
+		    vehicle_id = $2,
+		    weight_kg = $3
+		WHERE id = $4
+	`, plate, vehicleID, weightKg, id)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, ErrUniqueViolation
+		}
+		return nil, err
 	}
 	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+		return nil, ErrNotFound
 	}
-	return nil
+	return r.FindByID(ctx, id)
+}
+
+func (r *WeighingRepository) Delete(ctx context.Context, id int64) (*string, error) {
+	var photoKey *string
+	err := r.db.QueryRow(ctx, `DELETE FROM weighings WHERE id = $1 RETURNING photo_key`, id).Scan(&photoKey)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return photoKey, nil
 }

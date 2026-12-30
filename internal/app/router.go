@@ -58,6 +58,8 @@ func SetupRouter(h Handlers, authMw *middleware.AuthMiddleware, weighGateAPIKey 
 		r.With(middleware.RequireAdmin()).Patch("/spa/api/tko/polygons/{id:[0-9]+}", h.Polygon.Update)
 
 		r.With(middleware.RequireTko()).Get("/spa/api/tko/polygons/weighings", h.Polygon.ListWeighings)
+		r.With(middleware.RequireTko()).Get("/spa/api/tko/polygons/weighings/{id:[0-9]+}/photo", h.Polygon.GetWeighingPhoto)
+		r.With(middleware.RequireAdmin()).Patch("/spa/api/tko/polygons/weighings/{id:[0-9]+}", h.Polygon.UpdateWeighing)
 		r.With(middleware.RequireAdmin()).Delete("/spa/api/tko/polygons/weighings/{id:[0-9]+}", h.Polygon.DeleteWeighing)
 
 		// Справочник организаций-перевозчиков полигонов ТКО

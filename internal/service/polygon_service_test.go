@@ -1,8 +1,10 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"testing"
 	"time"
 
@@ -86,18 +88,28 @@ func (m *mockPolygonRepo) UpdateWeighGateHeartbeat(_ context.Context, _ int64, o
 
 type mockWeighingRepo struct {
 	stats       map[int64]repository.PolygonWeighingStats
+	byID        map[int64]*repository.WeighingRow
 	lastFilters repository.WeighingFilters
+	updateErr   error
 	deleteErr   error
+	deletePhoto *string
 	dupID       int64
 	dupFound    bool
 	createdID   int64
 	createErr   error
-	createdRow  struct {
+	updatedRow  struct {
+		id        int64
+		plate     string
+		vehicleID *int64
+		weightKg  int
+	}
+	createdRow struct {
 		polygonID int64
 		vehicleID *int64
 		plate     string
 		weightKg  int
 		weighedAt time.Time
+		photoKey  *string
 	}
 }
 
@@ -106,6 +118,13 @@ func (m *mockWeighingRepo) GetPolygonStats(context.Context, time.Time) (map[int6
 }
 func (m *mockWeighingRepo) GetSinglePolygonStats(_ context.Context, pid int64, _ time.Time) (repository.PolygonWeighingStats, error) {
 	return m.stats[pid], nil
+}
+func (m *mockWeighingRepo) FindByID(_ context.Context, id int64) (*repository.WeighingRow, error) {
+	if row, ok := m.byID[id]; ok {
+		cp := *row
+		return &cp, nil
+	}
+	return nil, nil
 }
 func (m *mockWeighingRepo) FindPage(_ context.Context, page, limit int, f repository.WeighingFilters) (*repository.WeighingPage, error) {
 	m.lastFilters = f
@@ -116,8 +135,29 @@ func (m *mockWeighingRepo) FindPage(_ context.Context, page, limit int, f reposi
 		TotalPages: 1,
 	}, nil
 }
-func (m *mockWeighingRepo) Delete(context.Context, int64) error {
-	return m.deleteErr
+func (m *mockWeighingRepo) Update(_ context.Context, id int64, plate string, vehicleID *int64, weightKg int) (*repository.WeighingRow, error) {
+	if m.updateErr != nil {
+		return nil, m.updateErr
+	}
+	row, ok := m.byID[id]
+	if !ok {
+		return nil, repository.ErrNotFound
+	}
+	m.updatedRow.id = id
+	m.updatedRow.plate = plate
+	m.updatedRow.vehicleID = vehicleID
+	m.updatedRow.weightKg = weightKg
+	cp := *row
+	cp.Plate = plate
+	cp.VehicleID = vehicleID
+	cp.WeightKg = weightKg
+	return &cp, nil
+}
+func (m *mockWeighingRepo) Delete(context.Context, int64) (*string, error) {
+	if m.deleteErr != nil {
+		return nil, m.deleteErr
+	}
+	return m.deletePhoto, nil
 }
 func (m *mockWeighingRepo) FindDuplicateID(context.Context, int64, string, int, time.Time) (int64, bool, error) {
 	return m.dupID, m.dupFound, nil
@@ -129,6 +169,7 @@ func (m *mockWeighingRepo) CreateAndMarkOnline(
 	plate string,
 	weightKg int,
 	weighedAtUTC time.Time,
+	photoKey *string,
 	_ time.Time,
 ) (int64, error) {
 	if m.createErr != nil {
@@ -139,7 +180,51 @@ func (m *mockWeighingRepo) CreateAndMarkOnline(
 	m.createdRow.plate = plate
 	m.createdRow.weightKg = weightKg
 	m.createdRow.weighedAt = weighedAtUTC
+	m.createdRow.photoKey = photoKey
 	return m.createdID, nil
+}
+
+type mockPhotoStorage struct {
+	objects     map[string][]byte
+	contentType string
+	uploadErr   error
+	getErr      error
+	deletedKeys []string
+}
+
+func (m *mockPhotoStorage) UploadPhoto(_ context.Context, key string, data []byte, contentType string) error {
+	if m.uploadErr != nil {
+		return m.uploadErr
+	}
+	if m.objects == nil {
+		m.objects = map[string][]byte{}
+	}
+	cp := make([]byte, len(data))
+	copy(cp, data)
+	m.objects[key] = cp
+	m.contentType = contentType
+	return nil
+}
+
+func (m *mockPhotoStorage) GetPhoto(_ context.Context, key string) (io.ReadCloser, int64, string, error) {
+	if m.getErr != nil {
+		return nil, 0, "", m.getErr
+	}
+	data, ok := m.objects[key]
+	if !ok {
+		return nil, 0, "", repository.ErrNotFound
+	}
+	ct := m.contentType
+	if ct == "" {
+		ct = "image/jpeg"
+	}
+	return io.NopCloser(bytes.NewReader(data)), int64(len(data)), ct, nil
+}
+
+func (m *mockPhotoStorage) DeletePhoto(_ context.Context, key string) error {
+	m.deletedKeys = append(m.deletedKeys, key)
+	delete(m.objects, key)
+	return nil
 }
 
 func TestPolygonServiceListOnlineTimeoutAndPasswordVisibility(t *testing.T) {
@@ -158,7 +243,7 @@ func TestPolygonServiceListOnlineTimeoutAndPasswordVisibility(t *testing.T) {
 			1: {TodayCount: 5, TotalCount: 100},
 		},
 	}
-	svc := NewPolygonService(pRepo, wRepo, "  secret-key  ", fixedClock{now: now})
+	svc := NewPolygonService(pRepo, wRepo, nil, nil, "  secret-key  ", fixedClock{now: now})
 
 	// Non-admin не получает weigh_gate_password
 	respNonAdmin, err := svc.List(context.Background(), false)
@@ -196,7 +281,7 @@ func TestPolygonServiceCreateUpdateAndReorderValidation(t *testing.T) {
 		},
 	}
 	wRepo := &mockWeighingRepo{stats: map[int64]repository.PolygonWeighingStats{}}
-	svc := NewPolygonService(pRepo, wRepo, "", fixedClock{now: time.Now().UTC()})
+	svc := NewPolygonService(pRepo, wRepo, nil, nil, "", fixedClock{now: time.Now().UTC()})
 
 	t.Run("create requires name", func(t *testing.T) {
 		_, err := svc.Create(context.Background(), map[string]any{"name": "   "})
@@ -279,6 +364,117 @@ func TestPolygonServiceCreateUpdateAndReorderValidation(t *testing.T) {
 			t.Fatalf("expected HasVehicle=false, got err=%v val=%v", err, wRepo.lastFilters.HasVehicle)
 		}
 	})
+}
+
+func TestPolygonServiceUpdateWeighing(t *testing.T) {
+	matchedVehicleID := int64(42)
+	initialVehicleID := int64(7)
+	wRepo := &mockWeighingRepo{
+		byID: map[int64]*repository.WeighingRow{
+			10: {
+				ID:          10,
+				PolygonID:   1,
+				PolygonName: "Полигон 1",
+				VehicleID:   &initialVehicleID,
+				Plate:       "UNKNOWN",
+				WeightKg:    15000,
+			},
+		},
+	}
+	vRepo := &mockVehicleRepo{plateMatchID: &matchedVehicleID}
+	svc := NewPolygonService(&mockPolygonRepo{}, wRepo, vRepo, nil, "", fixedClock{now: time.Now().UTC()})
+
+	t.Run("not found and empty body", func(t *testing.T) {
+		_, err := svc.UpdateWeighing(context.Background(), 999, map[string]any{"weight_kg": 18000})
+		assertAPIError(t, err, 404, dto.ErrWeighingNotFound)
+
+		_, err = svc.UpdateWeighing(context.Background(), 10, map[string]any{})
+		assertAPIError(t, err, 400, dto.ErrUpdateFieldsRequired)
+	})
+
+	t.Run("invalid plate and weight", func(t *testing.T) {
+		_, err := svc.UpdateWeighing(context.Background(), 10, map[string]any{"plate": "   "})
+		assertAPIError(t, err, 400, dto.ErrWeighingInvalidPlate)
+
+		_, err = svc.UpdateWeighing(context.Background(), 10, map[string]any{"weight_kg": 0})
+		assertAPIError(t, err, 400, dto.ErrWeighingInvalidWeight)
+
+		_, err = svc.UpdateWeighing(context.Background(), 10, map[string]any{"weight_kg": -100})
+		assertAPIError(t, err, 400, dto.ErrWeighingInvalidWeight)
+
+		_, err = svc.UpdateWeighing(context.Background(), 10, map[string]any{"weight_kg": 12.5})
+		assertAPIError(t, err, 400, dto.ErrWeighingInvalidWeight)
+	})
+
+	t.Run("updates plate (normalized + rematches vehicle) and weight_kg", func(t *testing.T) {
+		item, err := svc.UpdateWeighing(context.Background(), 10, map[string]any{
+			"plate":     " т 337 ех-180 ",
+			"weight_kg": 21500,
+		})
+		if err != nil {
+			t.Fatalf("UpdateWeighing error: %v", err)
+		}
+		if item.Plate != "Т337ЕХ180" || item.WeightKg != 21500 {
+			t.Fatalf("got plate=%q weight=%d, want Т337ЕХ180 / 21500", item.Plate, item.WeightKg)
+		}
+		if wRepo.updatedRow.vehicleID == nil || *wRepo.updatedRow.vehicleID != 42 {
+			t.Fatalf("expected rematched vehicleID=42, got %v", wRepo.updatedRow.vehicleID)
+		}
+	})
+
+	t.Run("partial weight update preserves existing vehicle_id", func(t *testing.T) {
+		vRepo.plateMatchID = nil
+		_, err := svc.UpdateWeighing(context.Background(), 10, map[string]any{"weight_kg": 19200})
+		if err != nil {
+			t.Fatalf("UpdateWeighing error: %v", err)
+		}
+		if wRepo.updatedRow.plate != "UNKNOWN" || wRepo.updatedRow.vehicleID == nil || *wRepo.updatedRow.vehicleID != 7 {
+			t.Fatalf("expected preserved plate/vehicleID, got plate=%q vid=%v", wRepo.updatedRow.plate, wRepo.updatedRow.vehicleID)
+		}
+	})
+
+	t.Run("duplicate unique constraint -> 409", func(t *testing.T) {
+		wRepo.updateErr = repository.ErrUniqueViolation
+		defer func() { wRepo.updateErr = nil }()
+		_, err := svc.UpdateWeighing(context.Background(), 10, map[string]any{"weight_kg": 15000})
+		assertAPIError(t, err, 409, dto.ErrWeighingDuplicate)
+	})
+}
+
+func TestPolygonServiceWeighingPhotoAndDeleteCleanup(t *testing.T) {
+	photoKey := "polygons/1/2026-12-30/10_abc.jpg"
+	wRepo := &mockWeighingRepo{
+		byID: map[int64]*repository.WeighingRow{
+			10: {ID: 10, PolygonID: 1, PolygonName: "П1", Plate: "UNKNOWN", WeightKg: 15000, PhotoKey: &photoKey},
+			11: {ID: 11, PolygonID: 1, PolygonName: "П1", Plate: "А111АА180", WeightKg: 16000},
+		},
+		deletePhoto: &photoKey,
+	}
+	storage := &mockPhotoStorage{
+		objects:     map[string][]byte{photoKey: {0xFF, 0xD8, 0xFF, 0xE0}},
+		contentType: "image/jpeg",
+	}
+	svc := NewPolygonService(&mockPolygonRepo{}, wRepo, nil, storage, "", fixedClock{now: time.Now().UTC()})
+
+	reader, size, ct, err := svc.GetWeighingPhoto(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("GetWeighingPhoto error: %v", err)
+	}
+	body, _ := io.ReadAll(reader)
+	_ = reader.Close()
+	if size != 4 || ct != "image/jpeg" || len(body) != 4 {
+		t.Fatalf("got size=%d ct=%q len=%d", size, ct, len(body))
+	}
+
+	_, _, _, err = svc.GetWeighingPhoto(context.Background(), 11)
+	assertAPIError(t, err, 404, dto.ErrWeighingPhotoNotFound)
+
+	if err := svc.DeleteWeighing(context.Background(), 10); err != nil {
+		t.Fatalf("DeleteWeighing error: %v", err)
+	}
+	if len(storage.deletedKeys) != 1 || storage.deletedKeys[0] != photoKey {
+		t.Fatalf("expected deleted MinIO key %q, got %v", photoKey, storage.deletedKeys)
+	}
 }
 
 func assertAPIError(t *testing.T, err error, wantStatus int, wantCode string) {

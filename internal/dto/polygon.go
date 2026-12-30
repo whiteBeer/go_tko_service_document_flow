@@ -46,19 +46,21 @@ type Pagination struct {
 }
 
 type WeighingVehicleRef struct {
-	ID            int64   `json:"id"`
-	LicenseNumber string  `json:"license_number"`
-	Model         *string `json:"model"`
-	Type          *string `json:"type"`
-	Status        string  `json:"status"`
+	ID            int64    `json:"id"`
+	LicenseNumber string   `json:"license_number"`
+	Model         *string  `json:"model"`
+	Type          *string  `json:"type"`
+	Volume        *float64 `json:"volume"`
+	Status        string   `json:"status"`
 }
 
 type WeighingItem struct {
 	ID          int64               `json:"id"`
 	Polygon     *PolygonRef         `json:"polygon"`
 	Vehicle     *WeighingVehicleRef `json:"vehicle"`
-	Plate       string              `json:"plate"`
+	Plate     string              `json:"plate"`
 	WeightKg  int                 `json:"weight_kg"`
+	HasPhoto  bool                `json:"has_photo"`
 	WeighedAt *string             `json:"weighed_at"`
 	CreatedAt *string             `json:"created_at"`
 }
@@ -72,4 +74,8 @@ type WeighingsListResponse struct {
 	Items      []WeighingItem  `json:"items"`
 	Summary    WeighingSummary `json:"summary"`
 	Pagination Pagination      `json:"pagination"`
+}
+
+type WeighingDetailResponse struct {
+	Data WeighingItem `json:"data"`
 }

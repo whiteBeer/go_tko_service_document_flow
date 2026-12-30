@@ -46,8 +46,8 @@ func TestRouterAuthAndRoleMatrix(t *testing.T) {
 
 	r := SetupRouter(Handlers{
 		Health:           handler.NewHealthHandler(okPinger{}),
-		WeighGate:        handler.NewWeighGateHandler(service.NewWeighGateService(nil, nil, nil, helper.NewClock())),
-		Polygon:          handler.NewPolygonHandler(service.NewPolygonService(nil, nil, "gate-pass", helper.NewClock())),
+		WeighGate:        handler.NewWeighGateHandler(service.NewWeighGateService(nil, nil, nil, nil, helper.NewClock())),
+		Polygon:          handler.NewPolygonHandler(service.NewPolygonService(nil, nil, nil, nil, "gate-pass", helper.NewClock())),
 		Organization:     handler.NewOrganizationHandler(service.NewOrganizationService(nil, nil, helper.NewClock())),
 		Vehicle:          handler.NewVehicleHandler(service.NewVehicleService(nil, nil, nil, nil, helper.NewClock())),
 		MachineryVehicle: handler.NewMachineryVehicleHandler(service.NewMachineryVehicleService(nil, nil, helper.NewClock())),
@@ -76,6 +76,7 @@ func TestRouterAuthAndRoleMatrix(t *testing.T) {
 		endpoints := []struct{ method, path string }{
 			{http.MethodGet, "/spa/api/tko/polygons"},
 			{http.MethodGet, "/spa/api/tko/polygons/weighings"},
+			{http.MethodGet, "/spa/api/tko/polygons/weighings/1/photo"},
 			{http.MethodGet, "/spa/api/tko/polygons/organizations"},
 			{http.MethodPost, "/spa/api/tko/polygons/organizations"},
 			{http.MethodPatch, "/spa/api/tko/polygons/organizations/1"},
@@ -114,6 +115,7 @@ func TestRouterAuthAndRoleMatrix(t *testing.T) {
 			{http.MethodPost, "/spa/api/tko/polygons"},
 			{http.MethodPatch, "/spa/api/tko/polygons/1"},
 			{http.MethodPut, "/spa/api/tko/polygons/reorder"},
+			{http.MethodPatch, "/spa/api/tko/polygons/weighings/1"},
 			{http.MethodDelete, "/spa/api/tko/polygons/weighings/1"},
 		}
 		for _, ep := range adminOnly {

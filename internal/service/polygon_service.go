@@ -3,8 +3,11 @@ package service
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go_tko_service/internal/dto"
 	"go_tko_service/internal/helper"
@@ -28,13 +31,21 @@ type polygonStore interface {
 type polygonWeighingStore interface {
 	GetPolygonStats(ctx context.Context, todayStartUTC time.Time) (map[int64]repository.PolygonWeighingStats, error)
 	GetSinglePolygonStats(ctx context.Context, polygonID int64, todayStartUTC time.Time) (repository.PolygonWeighingStats, error)
+	FindByID(ctx context.Context, id int64) (*repository.WeighingRow, error)
 	FindPage(ctx context.Context, page, limit int, f repository.WeighingFilters) (*repository.WeighingPage, error)
-	Delete(ctx context.Context, id int64) error
+	Update(ctx context.Context, id int64, plate string, vehicleID *int64, weightKg int) (*repository.WeighingRow, error)
+	Delete(ctx context.Context, id int64) (*string, error)
+}
+
+type polygonVehicleMatcher interface {
+	FindIDByNormalizedPlate(ctx context.Context, normalizedPlate string) (*int64, error)
 }
 
 type PolygonService struct {
 	polygonRepo     polygonStore
 	weighingRepo    polygonWeighingStore
+	vehicleRepo     polygonVehicleMatcher
+	photoStorage    WeighingPhotoStorage
 	weighGateAPIKey string
 	clock           helper.Clock
 }
@@ -42,12 +53,16 @@ type PolygonService struct {
 func NewPolygonService(
 	polygonRepo polygonStore,
 	weighingRepo polygonWeighingStore,
+	vehicleRepo polygonVehicleMatcher,
+	photoStorage WeighingPhotoStorage,
 	weighGateAPIKey string,
 	clock helper.Clock,
 ) *PolygonService {
 	return &PolygonService{
 		polygonRepo:     polygonRepo,
 		weighingRepo:    weighingRepo,
+		vehicleRepo:     vehicleRepo,
+		photoStorage:    photoStorage,
 		weighGateAPIKey: strings.TrimSpace(weighGateAPIKey),
 		clock:           clock,
 	}
@@ -296,39 +311,7 @@ func (s *PolygonService) ListWeighings(
 
 	items := make([]dto.WeighingItem, 0, len(res.Items))
 	for _, row := range res.Items {
-		var vehicleRef *dto.WeighingVehicleRef
-		if row.VehicleID != nil {
-			license := ""
-			if row.VehicleLicenseNumber != nil {
-				license = *row.VehicleLicenseNumber
-			}
-			status := ""
-			if row.VehicleStatus != nil {
-				status = *row.VehicleStatus
-			}
-			vehicleRef = &dto.WeighingVehicleRef{
-				ID:            *row.VehicleID,
-				LicenseNumber: license,
-				Model:         row.VehicleModel,
-				Type:          row.VehicleType,
-				Status:        status,
-			}
-		}
-
-		weighedAt := row.WeighedAt
-		createdAt := row.CreatedAt
-		items = append(items, dto.WeighingItem{
-			ID: row.ID,
-			Polygon: &dto.PolygonRef{
-				ID:   row.PolygonID,
-				Name: row.PolygonName,
-			},
-			Vehicle:   vehicleRef,
-			Plate:     row.Plate,
-			WeightKg:  row.WeightKg,
-			WeighedAt: helper.FormatUTCTime(&weighedAt),
-			CreatedAt: helper.FormatUTCTime(&createdAt),
-		})
+		items = append(items, presentWeighing(row))
 	}
 
 	return &dto.WeighingsListResponse{
@@ -346,15 +329,144 @@ func (s *PolygonService) ListWeighings(
 	}, nil
 }
 
+func (s *PolygonService) UpdateWeighing(ctx context.Context, id int64, body map[string]any) (*dto.WeighingItem, error) {
+	if id <= 0 {
+		return nil, dto.NotFound(dto.ErrWeighingNotFound)
+	}
+	existing, err := s.weighingRepo.FindByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if existing == nil {
+		return nil, dto.NotFound(dto.ErrWeighingNotFound)
+	}
+	if len(body) == 0 {
+		return nil, dto.BadRequest(dto.ErrUpdateFieldsRequired)
+	}
+
+	plate := existing.Plate
+	vehicleID := existing.VehicleID
+	weightKg := existing.WeightKg
+	plateChanged := false
+
+	if rawPlate, exists := body["plate"]; exists {
+		str, ok := rawPlate.(string)
+		if !ok {
+			return nil, dto.BadRequest(dto.ErrWeighingInvalidPlate)
+		}
+		normalized := helper.NormalizeLicenseNumber(str)
+		if normalized == "" || utf8.RuneCountInString(normalized) > 64 {
+			return nil, dto.BadRequest(dto.ErrWeighingInvalidPlate)
+		}
+		plate = normalized
+		plateChanged = true
+	}
+
+	if rawWeight, exists := body["weight_kg"]; exists {
+		w, ok := helper.ParseExactInt(rawWeight)
+		if !ok || w <= 0 || w > maxWeighingWeightKg {
+			return nil, dto.BadRequest(dto.ErrWeighingInvalidWeight)
+		}
+		weightKg = w
+	}
+
+	if plateChanged && s.vehicleRepo != nil {
+		matchedID, err := s.vehicleRepo.FindIDByNormalizedPlate(ctx, plate)
+		if err != nil {
+			return nil, err
+		}
+		vehicleID = matchedID
+	}
+
+	updated, err := s.weighingRepo.Update(ctx, id, plate, vehicleID, weightKg)
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil, dto.NotFound(dto.ErrWeighingNotFound)
+	}
+	if errors.Is(err, repository.ErrUniqueViolation) {
+		return nil, dto.Conflict(dto.ErrWeighingDuplicate)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	item := presentWeighing(*updated)
+	return &item, nil
+}
+
+func presentWeighing(row repository.WeighingRow) dto.WeighingItem {
+	var vehicleRef *dto.WeighingVehicleRef
+	if row.VehicleID != nil {
+		license := ""
+		if row.VehicleLicenseNumber != nil {
+			license = *row.VehicleLicenseNumber
+		}
+		status := ""
+		if row.VehicleStatus != nil {
+			status = *row.VehicleStatus
+		}
+		vehicleRef = &dto.WeighingVehicleRef{
+			ID:            *row.VehicleID,
+			LicenseNumber: license,
+			Model:         row.VehicleModel,
+			Type:          row.VehicleType,
+			Volume:        row.VehicleVolume,
+			Status:        status,
+		}
+	}
+
+	weighedAt := row.WeighedAt
+	createdAt := row.CreatedAt
+	return dto.WeighingItem{
+		ID: row.ID,
+		Polygon: &dto.PolygonRef{
+			ID:   row.PolygonID,
+			Name: row.PolygonName,
+		},
+		Vehicle:   vehicleRef,
+		Plate:     row.Plate,
+		WeightKg:  row.WeightKg,
+		HasPhoto:  row.PhotoKey != nil && strings.TrimSpace(*row.PhotoKey) != "",
+		WeighedAt: helper.FormatUTCTime(&weighedAt),
+		CreatedAt: helper.FormatUTCTime(&createdAt),
+	}
+}
+
+func (s *PolygonService) GetWeighingPhoto(ctx context.Context, id int64) (io.ReadCloser, int64, string, error) {
+	if id <= 0 {
+		return nil, 0, "", dto.NotFound(dto.ErrWeighingPhotoNotFound)
+	}
+	row, err := s.weighingRepo.FindByID(ctx, id)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	if row == nil || row.PhotoKey == nil || strings.TrimSpace(*row.PhotoKey) == "" || s.photoStorage == nil {
+		return nil, 0, "", dto.NotFound(dto.ErrWeighingPhotoNotFound)
+	}
+	reader, size, contentType, err := s.photoStorage.GetPhoto(ctx, *row.PhotoKey)
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil, 0, "", dto.NotFound(dto.ErrWeighingPhotoNotFound)
+	}
+	if err != nil {
+		return nil, 0, "", err
+	}
+	return reader, size, contentType, nil
+}
+
 func (s *PolygonService) DeleteWeighing(ctx context.Context, id int64) error {
 	if id <= 0 {
 		return dto.NotFound(dto.ErrWeighingNotFound)
 	}
-	if err := s.weighingRepo.Delete(ctx, id); err != nil {
+	photoKey, err := s.weighingRepo.Delete(ctx, id)
+	if err != nil {
 		if errors.Is(err, repository.ErrNotFound) {
 			return dto.NotFound(dto.ErrWeighingNotFound)
 		}
 		return err
+	}
+	if photoKey != nil && strings.TrimSpace(*photoKey) != "" && s.photoStorage != nil {
+		if delErr := s.photoStorage.DeletePhoto(ctx, *photoKey); delErr != nil {
+			slog.Warn("Не удалось удалить фото взвешивания из MinIO", "weighing_id", id, "photo_key", *photoKey, "error", delErr)
+		}
 	}
 	return nil
 }

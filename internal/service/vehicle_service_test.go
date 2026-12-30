@@ -295,4 +295,40 @@ func TestVehicleServiceWriteDirectoryValidation(t *testing.T) {
 			t.Fatalf("unexpected normalized plates: %v", vRepo.importIn.plates)
 		}
 	})
+
+	t.Run("create and patch validate and preserve net_weight", func(t *testing.T) {
+		netWeight := 11250.5
+		vRepo.byID[2] = &repository.Vehicle{
+			ID:            2,
+			LicenseNumber: "А222ВВ180",
+			Status:        dto.VehicleStatusActive,
+			NetWeight:     &netWeight,
+		}
+		svc := NewVehicleService(vRepo, pRepo, oRepo, &mockDirClient{}, fixedClock{now: time.Now().UTC()})
+
+		if _, err := svc.Create(context.Background(), map[string]any{
+			"license_number": "К111АА180",
+			"net_weight":     "12345,5",
+		}, 1); err != nil {
+			t.Fatalf("expected valid net_weight, got %v", err)
+		}
+		if vRepo.lastCreate.NetWeight == nil || *vRepo.lastCreate.NetWeight != "12345.500" {
+			t.Fatalf("lastCreate.NetWeight = %v, want 12345.500", vRepo.lastCreate.NetWeight)
+		}
+
+		_, err := svc.Create(context.Background(), map[string]any{
+			"license_number": "К111АА180",
+			"net_weight":     -10,
+		}, 1)
+		assertAPIError(t, err, 400, dto.ErrVehicleInvalidNumber)
+
+		if _, err := svc.Update(context.Background(), 2, map[string]any{
+			"model": "МАЗ",
+		}, 1); err != nil {
+			t.Fatalf("expected PATCH without net_weight to preserve it, got %v", err)
+		}
+		if vRepo.lastUpdate.NetWeight == nil || *vRepo.lastUpdate.NetWeight != "11250.500" {
+			t.Fatalf("lastUpdate.NetWeight = %v, want 11250.500", vRepo.lastUpdate.NetWeight)
+		}
+	})
 }

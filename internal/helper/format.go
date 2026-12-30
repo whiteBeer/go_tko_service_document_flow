@@ -143,7 +143,7 @@ func ParseTkoNumber(raw string) (*string, bool) {
 	return &formatted, true
 }
 
-// ParseVehicleDecimal разбирает числовое поле ТС (volume, compaction_ratio, fuel_consumption_norm).
+// ParseVehicleDecimal разбирает числовое поле ТС (volume, net_weight, compaction_ratio, fuel_consumption_norm).
 // Принимает nil, string, int/float/json.Number (включая научную нотацию JS вида 1e-7). Возвращает "0.000" или nil.
 func ParseVehicleDecimal(raw any) (*string, bool) {
 	if raw == nil {

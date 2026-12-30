@@ -36,8 +36,12 @@ const (
 	ErrVehicleInvalidPolygons = "tko_vehicle_invalid_polygons"
 	ErrVehicleImportInvalid   = "tko_vehicle_import_invalid"
 
-	ErrWeighingNotFound    = "tko_weighing_not_found"
-	ErrWeighingInvalidDate = "tko_weighing_invalid_date"
+	ErrWeighingNotFound      = "tko_weighing_not_found"
+	ErrWeighingPhotoNotFound = "tko_weighing_photo_not_found"
+	ErrWeighingInvalidDate   = "tko_weighing_invalid_date"
+	ErrWeighingInvalidPlate  = "tko_weighing_invalid_plate"
+	ErrWeighingInvalidWeight = "tko_weighing_invalid_weight"
+	ErrWeighingDuplicate     = "tko_weighing_duplicate"
 
 	ErrWeighGateUnauthorized    = "weigh_gate_unauthorized"
 	ErrWeighGateNotConfigured   = "weigh_gate_not_configured"
