@@ -94,6 +94,16 @@ func (h *AnalyticsHandler) CustomPeriod(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, resp)
 }
 
+func (h *AnalyticsHandler) FilledPolygons(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	resp, err := h.svc.BuildWeekFilledPolygons(r.Context(), q.Get("startDate"), q.Get("endDate"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 func (h *AnalyticsHandler) Export(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	filename, data, err := h.svc.ExportXlsx(

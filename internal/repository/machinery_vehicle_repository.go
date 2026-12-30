@@ -96,11 +96,11 @@ func (r *MachineryVehicleRepository) FindAll(ctx context.Context) ([]MachineryVe
 
 func (r *MachineryVehicleRepository) FindActiveDefaultsByPolygon(ctx context.Context, polygonID int64) ([]MachineryVehicle, error) {
 	rows, err := r.db.Query(ctx, `
-		SELECT v.id, v.name, v.is_active, pm.sort_order, v.created_at, v.updated_at
+		SELECT v.id, v.name, v.is_active, v.sort_order, v.created_at, v.updated_at
 		FROM analytics_tko_polygon_default_machinery pm
 		JOIN analytics_tko_machinery_vehicles v ON v.id = pm.machinery_vehicle_id
 		WHERE pm.polygon_id = $1 AND v.is_active = TRUE
-		ORDER BY pm.sort_order ASC, v.sort_order ASC, v.name ASC, v.id ASC
+		ORDER BY v.sort_order ASC, v.name ASC, v.id ASC
 	`, polygonID)
 	if err != nil {
 		return nil, err

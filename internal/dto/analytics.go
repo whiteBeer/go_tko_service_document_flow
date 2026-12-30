@@ -123,6 +123,18 @@ type AnalyticsSummaryResponse struct {
 	Weeks          []AnalyticsSummaryWeek `json:"weeks"`
 }
 
+// AnalyticsWeekPolygonCount — количество активных полигонов с данными за неделю Пт–Чт.
+type AnalyticsWeekPolygonCount struct {
+	Week           string `json:"week"`
+	FilledPolygons int    `json:"filledPolygons"`
+	TotalPolygons  int    `json:"totalPolygons"`
+}
+
+// AnalyticsFilledPolygonsResponse — ответ GET /spa/api/tko/analytics/filled-polygons.
+type AnalyticsFilledPolygonsResponse struct {
+	Weeks []AnalyticsWeekPolygonCount `json:"weeks"`
+}
+
 type AnalyticsWeekRange struct {
 	Start string `json:"start"`
 	End   string `json:"end"`

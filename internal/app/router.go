@@ -105,6 +105,7 @@ func SetupRouter(h Handlers, authMw *middleware.AuthMiddleware, weighGateAPIKey 
 			r.Get("/spa/api/tko/analytics/week", h.Analytics.WeekSummary)
 			r.Get("/spa/api/tko/analytics/export", h.Analytics.Export)
 			r.Get("/spa/api/tko/analytics/custom-period", h.Analytics.CustomPeriod)
+			r.Get("/spa/api/tko/analytics/filled-polygons", h.Analytics.FilledPolygons)
 		})
 	})
 

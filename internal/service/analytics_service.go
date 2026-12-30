@@ -40,6 +40,7 @@ type analyticsStore interface {
 	FindMachineryWorksByPolygonAndDateRange(ctx context.Context, polygonID int64, fromDate, toDate string) ([]repository.MachineryWorkRecord, error)
 	FindMachineryWorksByDateRange(ctx context.Context, fromDate, toDate string) ([]repository.MachineryWorkRecord, error)
 	CountFilledDaysByPolygon(ctx context.Context, fromDate, toDate string) (map[int64]int, error)
+	FindFilledDaysByPolygon(ctx context.Context, fromDate, toDate string) ([]repository.FilledDayRecord, error)
 	FindMinMaxReportDates(ctx context.Context) (*string, *string, error)
 	AggregateWeeklyByPolygon(ctx context.Context, fromDate, toDate string) ([]repository.AnalyticsAggRow, error)
 	SaveDays(ctx context.Context, polygonID int64, days []repository.DaySaveInput, actorID int64, now time.Time) (int, error)
@@ -124,6 +125,87 @@ func (s *AnalyticsService) BuildWeekGrid(
 		Days:              days,
 		Totals:            totals,
 	}, nil
+}
+
+// BuildWeekFilledPolygons возвращает по каждой неделе Пт–Чт количество активных полигонов с данными
+// и общее число активных полигонов (GET /spa/api/tko/analytics/filled-polygons).
+func (s *AnalyticsService) BuildWeekFilledPolygons(
+	ctx context.Context,
+	startDateRaw, endDateRaw string,
+) (*dto.AnalyticsFilledPolygonsResponse, error) {
+	startStr := strings.TrimSpace(startDateRaw)
+	endStr := strings.TrimSpace(endDateRaw)
+	if startStr == "" || endStr == "" {
+		return nil, dto.BadRequest(dto.ErrStartAndEndDateRequired)
+	}
+
+	startDate, okStart := helper.ParseStrictDate(startStr, time.UTC)
+	endDate, okEnd := helper.ParseStrictDate(endStr, time.UTC)
+	if !okStart || !okEnd {
+		return nil, dto.BadRequest(dto.ErrInvalidDateFormat)
+	}
+
+	if startDate.After(endDate) {
+		return nil, dto.BadRequest(dto.ErrInvalidDateRange)
+	}
+
+	periodDays := helper.CalendarDaysInclusive(startDate, endDate)
+	if periodDays > customPeriodMaxDays {
+		return nil, dto.NewAPIErrorWithExtra(400, dto.ErrPeriodTooLong, map[string]any{
+			"maxDays": customPeriodMaxDays,
+		})
+	}
+
+	polygons, err := s.polygonRepo.FindActive(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	activeIDs := make(map[int64]struct{}, len(polygons))
+	for _, polygon := range polygons {
+		activeIDs[polygon.ID] = struct{}{}
+	}
+
+	firstWeek := helper.WeekStartOf(startDate, time.Friday)
+	lastWeek := helper.WeekStartOf(endDate, time.Friday)
+	queryEnd := lastWeek.AddDate(0, 0, 6)
+
+	filledDays, err := s.analyticsRepo.FindFilledDaysByPolygon(
+		ctx,
+		firstWeek.Format("2006-01-02"),
+		queryEnd.Format("2006-01-02"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	filledByWeek := make(map[string]map[int64]struct{})
+	for _, rec := range filledDays {
+		if _, ok := activeIDs[rec.PolygonID]; !ok {
+			continue
+		}
+		reportDate, ok := helper.ParseStrictDate(rec.ReportDate, time.UTC)
+		if !ok {
+			continue
+		}
+		weekKey := helper.WeekStartOf(reportDate, time.Friday).Format("2006-01-02")
+		if filledByWeek[weekKey] == nil {
+			filledByWeek[weekKey] = make(map[int64]struct{})
+		}
+		filledByWeek[weekKey][rec.PolygonID] = struct{}{}
+	}
+
+	weeks := make([]dto.AnalyticsWeekPolygonCount, 0)
+	for cursor := firstWeek; !cursor.After(lastWeek); cursor = cursor.AddDate(0, 0, 7) {
+		weekKey := cursor.Format("2006-01-02")
+		weeks = append(weeks, dto.AnalyticsWeekPolygonCount{
+			Week:           weekKey,
+			FilledPolygons: len(filledByWeek[weekKey]),
+			TotalPolygons:  len(polygons),
+		})
+	}
+
+	return &dto.AnalyticsFilledPolygonsResponse{Weeks: weeks}, nil
 }
 
 // SaveWeek валидирует и транзакционно сохраняет форму ввода ТКО и часы по видам техники (PUT /spa/api/tko/analytics).
