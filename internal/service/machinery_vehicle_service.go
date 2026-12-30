@@ -13,15 +13,12 @@ import (
 type machineryVehicleStore interface {
 	FindAll(ctx context.Context) ([]repository.MachineryVehicle, error)
 	FindByID(ctx context.Context, id int64) (*repository.MachineryVehicle, error)
-	FindByIDs(ctx context.Context, ids []int64) (map[int64]repository.MachineryVehicle, error)
 	Create(ctx context.Context, v *repository.MachineryVehicle) (*repository.MachineryVehicle, error)
 	Update(ctx context.Context, v *repository.MachineryVehicle, syncDefaultPolygons bool) (*repository.MachineryVehicle, error)
-	SetPolygonDefaults(ctx context.Context, polygonID int64, vehicleIDs []int64) error
 	Delete(ctx context.Context, id int64) error
 }
 
 type machineryPolygonLookup interface {
-	FindByID(ctx context.Context, id int64) (*repository.Polygon, error)
 	CountByIDs(ctx context.Context, ids []int64) (int, error)
 }
 
@@ -187,42 +184,6 @@ func (s *MachineryVehicleService) Update(ctx context.Context, id int64, body map
 
 	item := presentMachineryVehicle(*updated)
 	return &item, nil
-}
-
-func (s *MachineryVehicleService) SetPolygonDefaults(ctx context.Context, polygonID int64, body map[string]any) error {
-	if polygonID <= 0 {
-		return dto.NotFound(dto.ErrPolygonNotFound)
-	}
-	if s.polygonRepo != nil {
-		poly, err := s.polygonRepo.FindByID(ctx, polygonID)
-		if err != nil {
-			return err
-		}
-		if poly == nil {
-			return dto.NotFound(dto.ErrPolygonNotFound)
-		}
-	}
-
-	rawIDs, exists := body["vehicle_ids"]
-	if !exists || rawIDs == nil {
-		return dto.BadRequest(dto.ErrTkoInvalidMachineryVehicle)
-	}
-	vehicleIDs, ok := parseUniquePositiveIDs(rawIDs)
-	if !ok {
-		return dto.BadRequest(dto.ErrTkoInvalidMachineryVehicle)
-	}
-
-	if len(vehicleIDs) > 0 {
-		found, err := s.repo.FindByIDs(ctx, vehicleIDs)
-		if err != nil {
-			return err
-		}
-		if len(found) != len(vehicleIDs) {
-			return dto.BadRequest(dto.ErrTkoInvalidMachineryVehicle)
-		}
-	}
-
-	return s.repo.SetPolygonDefaults(ctx, polygonID, vehicleIDs)
 }
 
 func (s *MachineryVehicleService) Delete(ctx context.Context, id int64) error {

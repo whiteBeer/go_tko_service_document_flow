@@ -233,32 +233,6 @@ func (r *MachineryVehicleRepository) Update(ctx context.Context, v *MachineryVeh
 	return r.FindByID(ctx, v.ID)
 }
 
-func (r *MachineryVehicleRepository) SetPolygonDefaults(ctx context.Context, polygonID int64, vehicleIDs []int64) error {
-	tx, err := r.db.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM analytics_tko_polygon_default_machinery
-		WHERE polygon_id = $1
-	`, polygonID); err != nil {
-		return err
-	}
-
-	for idx, vid := range vehicleIDs {
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO analytics_tko_polygon_default_machinery (polygon_id, machinery_vehicle_id, sort_order)
-			VALUES ($1, $2, $3)
-		`, polygonID, vid, idx); err != nil {
-			return err
-		}
-	}
-
-	return tx.Commit(ctx)
-}
-
 func (r *MachineryVehicleRepository) Delete(ctx context.Context, id int64) error {
 	tag, err := r.db.Exec(ctx, `DELETE FROM analytics_tko_machinery_vehicles WHERE id = $1`, id)
 	if err != nil {

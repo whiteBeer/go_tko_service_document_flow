@@ -92,7 +92,6 @@ func SetupRouter(h Handlers, authMw *middleware.AuthMiddleware, weighGateAPIKey 
 			r.Post("/spa/api/tko/machinery-vehicles", h.MachineryVehicle.Create)
 			r.Patch("/spa/api/tko/machinery-vehicles/{id:[0-9]+}", h.MachineryVehicle.Update)
 			r.Delete("/spa/api/tko/machinery-vehicles/{id:[0-9]+}", h.MachineryVehicle.Delete)
-			r.Put("/spa/api/tko/polygons/{id:[0-9]+}/default-machinery", h.MachineryVehicle.SetPolygonDefaults)
 		})
 
 		// Аналитика ТКО, заполнение и экспорт .xlsx

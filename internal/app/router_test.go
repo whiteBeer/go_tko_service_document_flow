@@ -86,13 +86,13 @@ func TestRouterAuthAndRoleMatrix(t *testing.T) {
 			{http.MethodPost, "/spa/api/tko/machinery-vehicles"},
 			{http.MethodPatch, "/spa/api/tko/machinery-vehicles/1"},
 			{http.MethodDelete, "/spa/api/tko/machinery-vehicles/1"},
-			{http.MethodPut, "/spa/api/tko/polygons/1/default-machinery"},
 			{http.MethodGet, "/spa/api/tko/analytics"},
 			{http.MethodPut, "/spa/api/tko/analytics"},
 			{http.MethodGet, "/spa/api/tko/analytics/summary"},
 			{http.MethodGet, "/spa/api/tko/analytics/week"},
 			{http.MethodGet, "/spa/api/tko/analytics/export"},
 			{http.MethodGet, "/spa/api/tko/analytics/custom-period"},
+			{http.MethodGet, "/spa/api/tko/analytics/filled-polygons"},
 		}
 		for _, ep := range endpoints {
 			req := httptest.NewRequest(ep.method, ep.path, bytes.NewBufferString(`{}`))

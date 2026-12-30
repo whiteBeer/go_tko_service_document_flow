@@ -63,17 +63,3 @@ func (h *MachineryVehicleHandler) Delete(w http.ResponseWriter, r *http.Request)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
-
-func (h *MachineryVehicleHandler) SetPolygonDefaults(w http.ResponseWriter, r *http.Request) {
-	polygonID := urlParamInt64(r, "id")
-	body, err := decodeJSONObject(r)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	if err := h.svc.SetPolygonDefaults(r.Context(), polygonID, body); err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-}
