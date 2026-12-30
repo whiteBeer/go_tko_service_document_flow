@@ -51,6 +51,7 @@ type WeighingVehicleRef struct {
 	Model         *string  `json:"model"`
 	Type          *string  `json:"type"`
 	Volume        *float64 `json:"volume"`
+	NetWeight     *float64 `json:"net_weight"`
 	Status        string   `json:"status"`
 }
 

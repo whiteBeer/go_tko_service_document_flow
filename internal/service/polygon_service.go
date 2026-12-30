@@ -410,6 +410,7 @@ func presentWeighing(row repository.WeighingRow) dto.WeighingItem {
 			Model:         row.VehicleModel,
 			Type:          row.VehicleType,
 			Volume:        row.VehicleVolume,
+			NetWeight:     row.VehicleNetWeight,
 			Status:        status,
 		}
 	}

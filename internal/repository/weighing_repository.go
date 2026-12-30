@@ -28,6 +28,7 @@ type WeighingRow struct {
 	VehicleModel         *string
 	VehicleType          *string
 	VehicleVolume        *float64
+	VehicleNetWeight     *float64
 	VehicleStatus        *string
 	Plate                string
 	WeightKg             int
@@ -233,6 +234,7 @@ func (r *WeighingRepository) FindPage(ctx context.Context, page, limit int, f We
 		       v.model,
 		       v.type,
 		       v.volume::double precision,
+		       v.net_weight::double precision,
 		       v.status,
 		       w.plate,
 		       w.weight_kg,
@@ -265,6 +267,7 @@ func (r *WeighingRepository) FindPage(ctx context.Context, page, limit int, f We
 			&row.VehicleModel,
 			&row.VehicleType,
 			&row.VehicleVolume,
+			&row.VehicleNetWeight,
 			&row.VehicleStatus,
 			&row.Plate,
 			&row.WeightKg,
@@ -301,6 +304,7 @@ func (r *WeighingRepository) FindByID(ctx context.Context, id int64) (*WeighingR
 		       v.model,
 		       v.type,
 		       v.volume::double precision,
+		       v.net_weight::double precision,
 		       v.status,
 		       w.plate,
 		       w.weight_kg,
@@ -320,6 +324,7 @@ func (r *WeighingRepository) FindByID(ctx context.Context, id int64) (*WeighingR
 		&row.VehicleModel,
 		&row.VehicleType,
 		&row.VehicleVolume,
+		&row.VehicleNetWeight,
 		&row.VehicleStatus,
 		&row.Plate,
 		&row.WeightKg,
