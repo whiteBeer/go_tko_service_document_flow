@@ -87,17 +87,39 @@ func TestWeighGateServiceRecordWeighing(t *testing.T) {
 		assertAPIError(t, err, 404, dto.ErrPolygonNotFound)
 	})
 
-	t.Run("heartbeat updates online, camera and scale", func(t *testing.T) {
+	t.Run("heartbeat updates online, camera, scale status and malfunction zero kg", func(t *testing.T) {
 		err := svc.Heartbeat(context.Background(), "1", map[string]any{
-			"online":          false,
-			"cameraConnected": true,
-			"scaleConnected":  true,
+			"online":           false,
+			"cameraConnected":  true,
+			"scaleConnected":   true,
+			"scaleMalfunction": true,
+			"scaleZeroKg":      250,
 		})
 		if err != nil {
 			t.Fatalf("Heartbeat error: %v", err)
 		}
-		if !pRepo.hbCalled || pRepo.hbOnline || pRepo.hbCamera || pRepo.hbScale {
-			t.Fatalf("when online=false, camera and scale must be false: online=%v cam=%v scale=%v", pRepo.hbOnline, pRepo.hbCamera, pRepo.hbScale)
+		if !pRepo.hbCalled || pRepo.hbOnline || pRepo.hbCameraStatus != dto.CameraStatusOffline || pRepo.hbScaleStatus != dto.ScaleStatusOffline || pRepo.hbScaleZeroKg != nil {
+			t.Fatalf("when online=false, statuses must be offline and zeroKg nil: online=%v cam=%s scale=%s zero=%v", pRepo.hbOnline, pRepo.hbCameraStatus, pRepo.hbScaleStatus, pRepo.hbScaleZeroKg)
+		}
+
+		err = svc.Heartbeat(context.Background(), "1", map[string]any{
+			"online":           true,
+			"cameraConnected":  true,
+			"scaleConnected":   true,
+			"scaleMalfunction": true,
+			"scaleZeroKg":      -180,
+		})
+		if err != nil {
+			t.Fatalf("Heartbeat malfunction error: %v", err)
+		}
+		if !pRepo.hbOnline || pRepo.hbCameraStatus != dto.CameraStatusOK || pRepo.hbScaleStatus != dto.ScaleStatusMalfunction || pRepo.hbScaleZeroKg == nil || *pRepo.hbScaleZeroKg != -180 {
+			t.Fatalf("expected malfunction with -180 kg: online=%v cam=%s scale=%s zero=%v", pRepo.hbOnline, pRepo.hbCameraStatus, pRepo.hbScaleStatus, pRepo.hbScaleZeroKg)
+		}
+
+		pRepo.expiredCount = 2
+		cnt, err := svc.ExpireStalePolygons(context.Background())
+		if err != nil || cnt != 2 || !pRepo.expiredCutoff.Equal(now.Add(-WeighGateOnlineTimeout)) {
+			t.Fatalf("ExpireStalePolygons got cnt=%d err=%v cutoff=%v", cnt, err, pRepo.expiredCutoff)
 		}
 	})
 

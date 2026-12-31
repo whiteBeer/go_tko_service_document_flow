@@ -51,20 +51,22 @@ func SetupRouter(h Handlers, authMw *middleware.AuthMiddleware, weighGateAPIKey 
 	r.Group(func(r chi.Router) {
 		r.Use(authMw.Handler)
 
-		// Полигоны и журнал взвешиваний
+		// Полигоны: GET списка используется и в /tko-fill (RequireTko),
+		// а весь раздел /weighing (редактирование, активность, взвешивания, организации, ТС) — только ROLE_ADMIN.
 		r.With(middleware.RequireTko()).Get("/spa/api/tko/polygons", h.Polygon.List)
 		r.With(middleware.RequireAdmin()).Post("/spa/api/tko/polygons", h.Polygon.Create)
 		r.With(middleware.RequireAdmin()).Put("/spa/api/tko/polygons/reorder", h.Polygon.Reorder)
 		r.With(middleware.RequireAdmin()).Patch("/spa/api/tko/polygons/{id:[0-9]+}", h.Polygon.Update)
+		r.With(middleware.RequireAdmin()).Get("/spa/api/tko/polygons/activity", h.Polygon.ListActivity)
 
-		r.With(middleware.RequireTko()).Get("/spa/api/tko/polygons/weighings", h.Polygon.ListWeighings)
-		r.With(middleware.RequireTko()).Get("/spa/api/tko/polygons/weighings/{id:[0-9]+}/photo", h.Polygon.GetWeighingPhoto)
+		r.With(middleware.RequireAdmin()).Get("/spa/api/tko/polygons/weighings", h.Polygon.ListWeighings)
+		r.With(middleware.RequireAdmin()).Get("/spa/api/tko/polygons/weighings/{id:[0-9]+}/photo", h.Polygon.GetWeighingPhoto)
 		r.With(middleware.RequireAdmin()).Patch("/spa/api/tko/polygons/weighings/{id:[0-9]+}", h.Polygon.UpdateWeighing)
 		r.With(middleware.RequireAdmin()).Delete("/spa/api/tko/polygons/weighings/{id:[0-9]+}", h.Polygon.DeleteWeighing)
 
 		// Справочник организаций-перевозчиков полигонов ТКО
 		r.Group(func(r chi.Router) {
-			r.Use(middleware.RequireTko())
+			r.Use(middleware.RequireAdmin())
 
 			r.Get("/spa/api/tko/polygons/organizations", h.Organization.List)
 			r.Post("/spa/api/tko/polygons/organizations", h.Organization.Create)
@@ -74,7 +76,7 @@ func SetupRouter(h Handlers, authMw *middleware.AuthMiddleware, weighGateAPIKey 
 
 		// Справочник ТС полигонов ТКО
 		r.Group(func(r chi.Router) {
-			r.Use(middleware.RequireTko())
+			r.Use(middleware.RequireAdmin())
 
 			r.Get("/spa/api/tko/polygons/vehicles", h.Vehicle.List)
 			r.Post("/spa/api/tko/polygons/vehicles", h.Vehicle.Create)

@@ -22,8 +22,9 @@ import (
 )
 
 type App struct {
-	router *chi.Mux
-	cfg    *config.Config
+	router       *chi.Mux
+	cfg          *config.Config
+	weighGateSvc *service.WeighGateService
 }
 
 func NewApp(cfg *config.Config, db *pgxpool.Pool) (*App, error) {
@@ -74,8 +75,9 @@ func NewApp(cfg *config.Config, db *pgxpool.Pool) (*App, error) {
 	}, authMw, cfg.WeighGateAPIKey)
 
 	return &App{
-		router: r,
-		cfg:    cfg,
+		router:       r,
+		cfg:          cfg,
+		weighGateSvc: weighGateSvc,
 	}, nil
 }
 
@@ -87,6 +89,13 @@ func (a *App) Run() error {
 		ReadTimeout:  15 * time.Second,
 		WriteTimeout: 35 * time.Second,
 		IdleTimeout:  120 * time.Second,
+	}
+
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	defer bgCancel()
+
+	if a.weighGateSvc != nil {
+		go a.runWeighGateStaleWatcher(bgCtx)
 	}
 
 	go func() {
@@ -102,6 +111,7 @@ func (a *App) Run() error {
 	<-quit
 
 	slog.Info("Shutting down TKO service...")
+	bgCancel()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -112,4 +122,28 @@ func (a *App) Run() error {
 
 	slog.Info("TKO service exited properly")
 	return nil
+}
+
+func (a *App) runWeighGateStaleWatcher(ctx context.Context) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			tickCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			expired, err := a.weighGateSvc.ExpireStalePolygons(tickCtx)
+			cancel()
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				slog.Error("Ошибка проверки таймаута весовых станций", "error", err)
+			} else if expired > 0 {
+				slog.Info("Зафиксирована потеря связи с весовыми станциями по таймауту", "count", expired)
+			}
+		}
+	}
 }

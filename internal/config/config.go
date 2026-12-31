@@ -114,6 +114,7 @@ func ConnectDB(conf *Config) (*pgxpool.Pool, error) {
 func ValidateSchema(db *pgxpool.Pool) error {
 	requiredTables := []string{
 		"polygons",
+		"polygons_activity",
 		"analytics_tko",
 		"analytics_tko_machinery_vehicles",
 		"analytics_tko_polygon_default_machinery",

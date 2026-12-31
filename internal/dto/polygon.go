@@ -1,5 +1,14 @@
 package dto
 
+const (
+	ScaleStatusOK          = "ok"
+	ScaleStatusMalfunction = "malfunction"
+	ScaleStatusOffline     = "offline"
+
+	CameraStatusOK      = "ok"
+	CameraStatusOffline = "offline"
+)
+
 type PolygonRef struct {
 	ID         int64  `json:"id"`
 	Name       string `json:"name"`
@@ -18,10 +27,26 @@ type PolygonItem struct {
 	TodayWeighingsCount      int64    `json:"today_weighings_count"`
 	TotalWeighingsCount      int64    `json:"total_weighings_count"`
 	LastWeighedAt            *string  `json:"last_weighed_at"`
-	WeighGateOnline          bool     `json:"weigh_gate_online"`
-	WeighGateCameraConnected bool     `json:"weigh_gate_camera_connected"`
-	WeighGateScaleConnected  bool     `json:"weigh_gate_scale_connected"`
-	WeighGateLastSeenAt      *string  `json:"weigh_gate_last_seen_at"`
+	WeighGateOnline           bool     `json:"weigh_gate_online"`
+	WeighGateCameraConnected  bool     `json:"weigh_gate_camera_connected"`
+	WeighGateScaleConnected   bool     `json:"weigh_gate_scale_connected"`
+	WeighGateScaleMalfunction bool     `json:"weigh_gate_scale_malfunction"`
+	WeighGateScaleZeroKg      *int     `json:"weigh_gate_scale_zero_kg"`
+	WeighGateLastSeenAt       *string  `json:"weigh_gate_last_seen_at"`
+}
+
+type PolygonActivityItem struct {
+	ID           int64       `json:"id"`
+	Polygon      *PolygonRef `json:"polygon"`
+	ScaleStatus  string      `json:"scale_status"`
+	CameraStatus string      `json:"camera_status"`
+	ScaleZeroKg  *int        `json:"scale_zero_kg"`
+	CreatedAt    *string     `json:"created_at"`
+}
+
+type PolygonActivityListResponse struct {
+	Items      []PolygonActivityItem `json:"items"`
+	Pagination Pagination            `json:"pagination"`
 }
 
 type PolygonsListResponse struct {

@@ -75,6 +75,7 @@ func TestRouterAuthAndRoleMatrix(t *testing.T) {
 	t.Run("ROLE_USER gets 403 access_denied on TKO endpoints", func(t *testing.T) {
 		endpoints := []struct{ method, path string }{
 			{http.MethodGet, "/spa/api/tko/polygons"},
+			{http.MethodGet, "/spa/api/tko/polygons/activity"},
 			{http.MethodGet, "/spa/api/tko/polygons/weighings"},
 			{http.MethodGet, "/spa/api/tko/polygons/weighings/1/photo"},
 			{http.MethodGet, "/spa/api/tko/polygons/organizations"},
@@ -110,13 +111,22 @@ func TestRouterAuthAndRoleMatrix(t *testing.T) {
 		}
 	})
 
-	t.Run("ROLE_TKO gets 403 access_denied on admin-only polygon/weighing write endpoints", func(t *testing.T) {
+	t.Run("ROLE_TKO gets 403 access_denied on admin-only /weighing endpoints", func(t *testing.T) {
 		adminOnly := []struct{ method, path string }{
 			{http.MethodPost, "/spa/api/tko/polygons"},
 			{http.MethodPatch, "/spa/api/tko/polygons/1"},
 			{http.MethodPut, "/spa/api/tko/polygons/reorder"},
+			{http.MethodGet, "/spa/api/tko/polygons/activity"},
+			{http.MethodGet, "/spa/api/tko/polygons/weighings"},
+			{http.MethodGet, "/spa/api/tko/polygons/weighings/1/photo"},
 			{http.MethodPatch, "/spa/api/tko/polygons/weighings/1"},
 			{http.MethodDelete, "/spa/api/tko/polygons/weighings/1"},
+			{http.MethodGet, "/spa/api/tko/polygons/organizations"},
+			{http.MethodPost, "/spa/api/tko/polygons/organizations"},
+			{http.MethodPatch, "/spa/api/tko/polygons/organizations/1"},
+			{http.MethodDelete, "/spa/api/tko/polygons/organizations/1"},
+			{http.MethodGet, "/spa/api/tko/polygons/vehicles"},
+			{http.MethodPost, "/spa/api/tko/polygons/vehicles"},
 		}
 		for _, ep := range adminOnly {
 			req := httptest.NewRequest(ep.method, ep.path, bytes.NewBufferString(`{}`))
@@ -144,9 +154,9 @@ func TestRouterAuthAndRoleMatrix(t *testing.T) {
 		}
 	})
 
-	t.Run("ROLE_TKO reaches organization write handler (gets 400 invalid_json on malformed body)", func(t *testing.T) {
+	t.Run("ROLE_ADMIN reaches organization write handler (gets 400 invalid_json on malformed body)", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/spa/api/tko/polygons/organizations", bytes.NewBufferString(`not-json`))
-		req.Header.Set("Authorization", makeJWT(middleware.RoleTko))
+		req.Header.Set("Authorization", makeJWT(middleware.RoleAdmin))
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, req)
 		if rec.Code != http.StatusBadRequest {

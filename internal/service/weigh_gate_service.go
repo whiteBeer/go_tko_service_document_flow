@@ -26,7 +26,8 @@ const (
 
 type weighGatePolygonRepo interface {
 	FindByID(ctx context.Context, id int64) (*repository.Polygon, error)
-	UpdateWeighGateHeartbeat(ctx context.Context, polygonID int64, online, cameraConnected, scaleConnected bool, seenAt time.Time) error
+	RecordWeighGateHeartbeat(ctx context.Context, polygonID int64, online bool, scaleStatus, cameraStatus string, scaleZeroKg *int, seenAt time.Time) error
+	ExpireStaleWeighGates(ctx context.Context, cutoffUTC, nowUTC time.Time) (int, error)
 }
 
 type weighGateVehicleRepo interface {
@@ -211,9 +212,28 @@ func (s *WeighGateService) Heartbeat(ctx context.Context, polygonIDRaw string, b
 	online := helper.ParseBoolFlexible(body["online"], true)
 	cameraConnected := online && helper.ParseBoolFlexible(body["cameraConnected"], false)
 	scaleConnected := online && helper.ParseBoolFlexible(body["scaleConnected"], false)
+	scaleMalfunction := scaleConnected && helper.ParseBoolFlexible(body["scaleMalfunction"], false)
 
-	if err := s.polygonRepo.UpdateWeighGateHeartbeat(
-		ctx, polygon.ID, online, cameraConnected, scaleConnected, s.clock.Now(),
+	cameraStatus := dto.CameraStatusOffline
+	if cameraConnected {
+		cameraStatus = dto.CameraStatusOK
+	}
+
+	scaleStatus := dto.ScaleStatusOffline
+	var scaleZeroKg *int
+	if scaleConnected {
+		if scaleMalfunction {
+			scaleStatus = dto.ScaleStatusMalfunction
+			if kg, ok := helper.ParseExactInt(body["scaleZeroKg"]); ok && kg >= -maxWeighingWeightKg && kg <= maxWeighingWeightKg {
+				scaleZeroKg = &kg
+			}
+		} else {
+			scaleStatus = dto.ScaleStatusOK
+		}
+	}
+
+	if err := s.polygonRepo.RecordWeighGateHeartbeat(
+		ctx, polygon.ID, online, scaleStatus, cameraStatus, scaleZeroKg, s.clock.Now(),
 	); err != nil {
 		if errors.Is(err, repository.ErrNotFound) {
 			return dto.NotFound(dto.ErrPolygonNotFound)
@@ -221,6 +241,13 @@ func (s *WeighGateService) Heartbeat(ctx context.Context, polygonIDRaw string, b
 		return err
 	}
 	return nil
+}
+
+// ExpireStalePolygons переводит полигоны без связи > 5 минут в статус offline в polygons_activity.
+func (s *WeighGateService) ExpireStalePolygons(ctx context.Context) (int, error) {
+	now := s.clock.Now()
+	cutoff := now.Add(-WeighGateOnlineTimeout)
+	return s.polygonRepo.ExpireStaleWeighGates(ctx, cutoff, now)
 }
 
 func decodeWeighingPhoto(raw any) ([]byte, string, bool) {

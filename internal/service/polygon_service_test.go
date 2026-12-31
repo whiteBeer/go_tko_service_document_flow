@@ -17,16 +17,22 @@ type fixedClock struct{ now time.Time }
 func (c fixedClock) Now() time.Time { return c.now }
 
 type mockPolygonRepo struct {
-	polygons   []repository.Polygon
-	byID       map[int64]*repository.Polygon
-	createErr  error
-	updateErr  error
-	reordered  []dto.PolygonReorderEntry
-	hbCalled   bool
-	hbOnline   bool
-	hbCamera   bool
-	hbScale    bool
-	hbSeenAt   time.Time
+	polygons            []repository.Polygon
+	byID                map[int64]*repository.Polygon
+	createErr           error
+	updateErr           error
+	reordered           []dto.PolygonReorderEntry
+	hbCalled            bool
+	hbOnline            bool
+	hbScaleStatus       string
+	hbCameraStatus      string
+	hbScaleZeroKg       *int
+	hbSeenAt            time.Time
+	expiredCutoff       time.Time
+	expiredNow          time.Time
+	expiredCount        int
+	lastActivityFilters repository.PolygonActivityFilters
+	activityRows        []repository.PolygonActivityRow
 }
 
 func (m *mockPolygonRepo) FindAll(context.Context) ([]repository.Polygon, error) {
@@ -77,13 +83,40 @@ func (m *mockPolygonRepo) Reorder(_ context.Context, entries []dto.PolygonReorde
 	m.reordered = entries
 	return nil
 }
-func (m *mockPolygonRepo) UpdateWeighGateHeartbeat(_ context.Context, _ int64, online, cam, scale bool, seenAt time.Time) error {
+func (m *mockPolygonRepo) RecordWeighGateHeartbeat(
+	_ context.Context,
+	_ int64,
+	online bool,
+	scaleStatus, cameraStatus string,
+	scaleZeroKg *int,
+	seenAt time.Time,
+) error {
 	m.hbCalled = true
 	m.hbOnline = online
-	m.hbCamera = cam
-	m.hbScale = scale
+	m.hbScaleStatus = scaleStatus
+	m.hbCameraStatus = cameraStatus
+	m.hbScaleZeroKg = scaleZeroKg
 	m.hbSeenAt = seenAt
 	return nil
+}
+func (m *mockPolygonRepo) ExpireStaleWeighGates(_ context.Context, cutoffUTC, nowUTC time.Time) (int, error) {
+	m.expiredCutoff = cutoffUTC
+	m.expiredNow = nowUTC
+	return m.expiredCount, nil
+}
+func (m *mockPolygonRepo) FindActivityPage(_ context.Context, page, limit int, f repository.PolygonActivityFilters) (*repository.PolygonActivityPage, error) {
+	m.lastActivityFilters = f
+	items := m.activityRows
+	if items == nil {
+		items = []repository.PolygonActivityRow{}
+	}
+	return &repository.PolygonActivityPage{
+		Items:      items,
+		Total:      int64(len(items)),
+		Page:       page,
+		Limit:      limit,
+		TotalPages: 1,
+	}, nil
 }
 
 type mockWeighingRepo struct {
@@ -229,13 +262,18 @@ func (m *mockPhotoStorage) DeletePhoto(_ context.Context, key string) error {
 
 func TestPolygonServiceListOnlineTimeoutAndPasswordVisibility(t *testing.T) {
 	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
-	fresh := now.Add(-180 * time.Second)
-	stale := now.Add(-181 * time.Second)
+	fresh := now.Add(-300 * time.Second)
+	stale := now.Add(-301 * time.Second)
+	camOK := dto.CameraStatusOK
+	scaleOK := dto.ScaleStatusOK
+	scaleMalfunction := dto.ScaleStatusMalfunction
+	zeroKg := 240
 
 	pRepo := &mockPolygonRepo{
 		polygons: []repository.Polygon{
-			{ID: 1, Name: "Fresh", IsActive: true, WeighGateOnline: true, WeighGateCameraConnected: true, WeighGateScaleConnected: true, WeighGateLastSeenAt: &fresh},
-			{ID: 2, Name: "Stale", IsActive: true, WeighGateOnline: true, WeighGateCameraConnected: true, WeighGateScaleConnected: true, WeighGateLastSeenAt: &stale},
+			{ID: 1, Name: "Fresh", IsActive: true, WeighGateOnline: true, WeighGateCameraStatus: &camOK, WeighGateScaleStatus: &scaleOK, WeighGateLastSeenAt: &fresh},
+			{ID: 2, Name: "Stale", IsActive: true, WeighGateOnline: true, WeighGateCameraStatus: &camOK, WeighGateScaleStatus: &scaleOK, WeighGateLastSeenAt: &stale},
+			{ID: 3, Name: "Drift", IsActive: true, WeighGateOnline: true, WeighGateCameraStatus: &camOK, WeighGateScaleStatus: &scaleMalfunction, WeighGateScaleZeroKg: &zeroKg, WeighGateLastSeenAt: &fresh},
 		},
 	}
 	wRepo := &mockWeighingRepo{
@@ -263,13 +301,51 @@ func TestPolygonServiceListOnlineTimeoutAndPasswordVisibility(t *testing.T) {
 		t.Fatalf("admin password = %q, want secret-key", respAdmin.WeighGatePassword)
 	}
 
-	// Проверка 180s таймаута
-	if !respAdmin.Items[0].WeighGateOnline || !respAdmin.Items[0].WeighGateCameraConnected || !respAdmin.Items[0].WeighGateScaleConnected {
-		t.Fatalf("polygon 1 (180s) should be online with camera & scale: %+v", respAdmin.Items[0])
+	// Проверка 300s (5 мин) таймаута
+	if !respAdmin.Items[0].WeighGateOnline || !respAdmin.Items[0].WeighGateCameraConnected || !respAdmin.Items[0].WeighGateScaleConnected || respAdmin.Items[0].WeighGateScaleMalfunction {
+		t.Fatalf("polygon 1 (300s) should be online with camera & ok scale: %+v", respAdmin.Items[0])
 	}
-	if respAdmin.Items[1].WeighGateOnline || respAdmin.Items[1].WeighGateCameraConnected || respAdmin.Items[1].WeighGateScaleConnected {
-		t.Fatalf("polygon 2 (181s) should be offline: %+v", respAdmin.Items[1])
+	if respAdmin.Items[1].WeighGateOnline || respAdmin.Items[1].WeighGateCameraConnected || respAdmin.Items[1].WeighGateScaleConnected || respAdmin.Items[1].WeighGateScaleMalfunction {
+		t.Fatalf("polygon 2 (301s) should be offline: %+v", respAdmin.Items[1])
 	}
+	if !respAdmin.Items[2].WeighGateOnline || !respAdmin.Items[2].WeighGateScaleConnected || !respAdmin.Items[2].WeighGateScaleMalfunction || respAdmin.Items[2].WeighGateScaleZeroKg == nil || *respAdmin.Items[2].WeighGateScaleZeroKg != 240 {
+		t.Fatalf("polygon 3 should expose scale malfunction + zero kg: %+v", respAdmin.Items[2])
+	}
+}
+
+func TestPolygonServiceListActivityFilters(t *testing.T) {
+	createdAt := time.Date(2026, 12, 31, 10, 15, 0, 0, time.UTC)
+	zeroKg := -150
+	pRepo := &mockPolygonRepo{
+		activityRows: []repository.PolygonActivityRow{
+			{
+				ID:           7,
+				PolygonID:    2,
+				PolygonName:  "Полигон №2",
+				ScaleStatus:  dto.ScaleStatusMalfunction,
+				CameraStatus: dto.CameraStatusOK,
+				ScaleZeroKg:  &zeroKg,
+				CreatedAt:    createdAt,
+			},
+		},
+	}
+	svc := NewPolygonService(pRepo, &mockWeighingRepo{}, nil, nil, "", fixedClock{now: createdAt})
+
+	resp, err := svc.ListActivity(context.Background(), 1, 25, "2", "malfunction", "ok", "2026-12-30", "2026-12-31")
+	if err != nil {
+		t.Fatalf("ListActivity error: %v", err)
+	}
+	if len(resp.Items) != 1 || resp.Items[0].ScaleStatus != dto.ScaleStatusMalfunction || resp.Items[0].ScaleZeroKg == nil || *resp.Items[0].ScaleZeroKg != -150 {
+		t.Fatalf("unexpected activity items: %+v", resp.Items)
+	}
+	if pRepo.lastActivityFilters.PolygonID == nil || *pRepo.lastActivityFilters.PolygonID != 2 ||
+		pRepo.lastActivityFilters.ScaleStatus != dto.ScaleStatusMalfunction ||
+		pRepo.lastActivityFilters.CameraStatus != dto.CameraStatusOK {
+		t.Fatalf("unexpected filters: %+v", pRepo.lastActivityFilters)
+	}
+
+	_, err = svc.ListActivity(context.Background(), 1, 25, "", "", "", "bad-date", "")
+	assertAPIError(t, err, 400, dto.ErrWeighingInvalidDate)
 }
 
 func TestPolygonServiceCreateUpdateAndReorderValidation(t *testing.T) {

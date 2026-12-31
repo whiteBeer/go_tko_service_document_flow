@@ -128,7 +128,8 @@ func (r *WeighingRepository) FindDuplicateID(
 	return id, true, nil
 }
 
-// CreateAndMarkOnline атомарно записывает событие взвешивания и помечает весовую полигона онлайн.
+// CreateAndMarkOnline атомарно записывает событие взвешивания и продлевает last_seen_at
+// у текущей последней записи полигона в polygons_activity, если она находится в статусе онлайн.
 func (r *WeighingRepository) CreateAndMarkOnline(
 	ctx context.Context,
 	polygonID int64,
@@ -160,10 +161,15 @@ func (r *WeighingRepository) CreateAndMarkOnline(
 	}
 
 	if _, err := tx.Exec(ctx, `
-		UPDATE polygons
-		SET weigh_gate_online = TRUE,
-		    weigh_gate_last_seen_at = $1
-		WHERE id = $2
+		UPDATE polygons_activity
+		SET last_seen_at = $1
+		WHERE id = (
+			SELECT id
+			FROM polygons_activity
+			WHERE polygon_id = $2
+			ORDER BY created_at DESC, id DESC
+			LIMIT 1
+		) AND is_online = TRUE
 	`, nowSec, polygonID); err != nil {
 		return 0, err
 	}

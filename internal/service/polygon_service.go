@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	weighGateOnlineTimeout = 180 * time.Second
+	WeighGateOnlineTimeout = 300 * time.Second
 	defaultPageSize        = 25
 	maxPageSize            = 100
 )
@@ -26,6 +26,7 @@ type polygonStore interface {
 	Create(ctx context.Context, p *repository.Polygon) (*repository.Polygon, error)
 	Update(ctx context.Context, p *repository.Polygon) (*repository.Polygon, error)
 	Reorder(ctx context.Context, entries []dto.PolygonReorderEntry) error
+	FindActivityPage(ctx context.Context, page, limit int, f repository.PolygonActivityFilters) (*repository.PolygonActivityPage, error)
 }
 
 type polygonWeighingStore interface {
@@ -472,26 +473,119 @@ func (s *PolygonService) DeleteWeighing(ctx context.Context, id int64) error {
 	return nil
 }
 
+func (s *PolygonService) ListActivity(
+	ctx context.Context,
+	page, pageSize int,
+	polygonIDRaw, scaleStatusRaw, cameraStatusRaw, dateFromRaw, dateToRaw string,
+) (*dto.PolygonActivityListResponse, error) {
+	if page < 1 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = defaultPageSize
+	}
+	if pageSize > maxPageSize {
+		pageSize = maxPageSize
+	}
+
+	var filters repository.PolygonActivityFilters
+	if id, ok := helper.ParsePositiveInt64(strings.TrimSpace(polygonIDRaw)); ok {
+		filters.PolygonID = &id
+	}
+
+	switch strings.ToLower(strings.TrimSpace(scaleStatusRaw)) {
+	case dto.ScaleStatusOK, dto.ScaleStatusMalfunction, dto.ScaleStatusOffline:
+		filters.ScaleStatus = strings.ToLower(strings.TrimSpace(scaleStatusRaw))
+	}
+
+	switch strings.ToLower(strings.TrimSpace(cameraStatusRaw)) {
+	case dto.CameraStatusOK, dto.CameraStatusOffline:
+		filters.CameraStatus = strings.ToLower(strings.TrimSpace(cameraStatusRaw))
+	}
+
+	if sFrom := strings.TrimSpace(dateFromRaw); sFrom != "" {
+		parsed, ok := helper.ParseStrictDate(sFrom, time.UTC)
+		if !ok {
+			return nil, dto.BadRequest(dto.ErrWeighingInvalidDate)
+		}
+		utc := parsed.UTC()
+		filters.DateFromUTC = &utc
+	}
+
+	if sTo := strings.TrimSpace(dateToRaw); sTo != "" {
+		parsed, ok := helper.ParseStrictDate(sTo, time.UTC)
+		if !ok {
+			return nil, dto.BadRequest(dto.ErrWeighingInvalidDate)
+		}
+		nextDayUTC := parsed.AddDate(0, 0, 1).UTC()
+		filters.DateToExclusiveUTC = &nextDayUTC
+	}
+
+	res, err := s.polygonRepo.FindActivityPage(ctx, page, pageSize, filters)
+	if err != nil {
+		return nil, err
+	}
+
+	items := make([]dto.PolygonActivityItem, 0, len(res.Items))
+	for _, row := range res.Items {
+		createdAt := row.CreatedAt
+		items = append(items, dto.PolygonActivityItem{
+			ID: row.ID,
+			Polygon: &dto.PolygonRef{
+				ID:   row.PolygonID,
+				Name: row.PolygonName,
+			},
+			ScaleStatus:  row.ScaleStatus,
+			CameraStatus: row.CameraStatus,
+			ScaleZeroKg:  row.ScaleZeroKg,
+			CreatedAt:    helper.FormatUTCTime(&createdAt),
+		})
+	}
+
+	return &dto.PolygonActivityListResponse{
+		Items: items,
+		Pagination: dto.Pagination{
+			CurrentPage:  res.Page,
+			TotalPages:   res.TotalPages,
+			TotalItems:   res.Total,
+			ItemsPerPage: res.Limit,
+		},
+	}, nil
+}
+
 func presentPolygon(p repository.Polygon, st repository.PolygonWeighingStats, now time.Time) dto.PolygonItem {
-	isFresh := p.WeighGateLastSeenAt != nil && now.Sub(*p.WeighGateLastSeenAt) <= weighGateOnlineTimeout
+	isFresh := p.WeighGateLastSeenAt != nil && now.Sub(*p.WeighGateLastSeenAt) <= WeighGateOnlineTimeout
 	isOnline := p.WeighGateOnline && isFresh
 
+	camConnected := isOnline && p.WeighGateCameraStatus != nil && *p.WeighGateCameraStatus == dto.CameraStatusOK
+	scaleMalfunction := isOnline && p.WeighGateScaleStatus != nil && *p.WeighGateScaleStatus == dto.ScaleStatusMalfunction
+	scaleConnected := isOnline && p.WeighGateScaleStatus != nil &&
+		(*p.WeighGateScaleStatus == dto.ScaleStatusOK || *p.WeighGateScaleStatus == dto.ScaleStatusMalfunction)
+
+	var scaleZeroKg *int
+	if scaleMalfunction && p.WeighGateScaleZeroKg != nil {
+		v := *p.WeighGateScaleZeroKg
+		scaleZeroKg = &v
+	}
+
 	return dto.PolygonItem{
-		ID:                       p.ID,
-		Name:                     p.Name,
-		GpsLat:                   p.GpsLat,
-		GpsLng:                   p.GpsLng,
-		ContactName:              p.ContactName,
-		ContactPhone:             p.ContactPhone,
-		IsActive:                 p.IsActive,
-		SortOrder:                p.SortOrder,
-		TodayWeighingsCount:      st.TodayCount,
-		TotalWeighingsCount:      st.TotalCount,
-		LastWeighedAt:            helper.FormatUTCTime(st.LastWeighedAt),
-		WeighGateOnline:          isOnline,
-		WeighGateCameraConnected: isOnline && p.WeighGateCameraConnected,
-		WeighGateScaleConnected:  isOnline && p.WeighGateScaleConnected,
-		WeighGateLastSeenAt:      helper.FormatUTCTime(p.WeighGateLastSeenAt),
+		ID:                        p.ID,
+		Name:                      p.Name,
+		GpsLat:                    p.GpsLat,
+		GpsLng:                    p.GpsLng,
+		ContactName:               p.ContactName,
+		ContactPhone:              p.ContactPhone,
+		IsActive:                  p.IsActive,
+		SortOrder:                 p.SortOrder,
+		TodayWeighingsCount:       st.TodayCount,
+		TotalWeighingsCount:       st.TotalCount,
+		LastWeighedAt:             helper.FormatUTCTime(st.LastWeighedAt),
+		WeighGateOnline:           isOnline,
+		WeighGateCameraConnected:  camConnected,
+		WeighGateScaleConnected:   scaleConnected,
+		WeighGateScaleMalfunction: scaleMalfunction,
+		WeighGateScaleZeroKg:      scaleZeroKg,
+		WeighGateLastSeenAt:       helper.FormatUTCTime(p.WeighGateLastSeenAt),
 	}
 }
 

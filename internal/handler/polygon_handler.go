@@ -74,6 +74,25 @@ func (h *PolygonHandler) Reorder(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, dto.OkResponse{OK: true})
 }
 
+func (h *PolygonHandler) ListActivity(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	resp, err := h.svc.ListActivity(
+		r.Context(),
+		queryInt(r, "page", 1),
+		queryInt(r, "page_size", 25),
+		q.Get("polygon_id"),
+		q.Get("scale_status"),
+		q.Get("camera_status"),
+		q.Get("date_from"),
+		q.Get("date_to"),
+	)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 func (h *PolygonHandler) ListWeighings(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	resp, err := h.svc.ListWeighings(

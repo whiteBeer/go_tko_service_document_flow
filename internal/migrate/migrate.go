@@ -56,7 +56,7 @@ func RunFullMigration(ctx context.Context, sourceDSN string, targetDB *pgxpool.P
 		}
 	}
 
-	validPolygons, err := migratePolygons(ctx, sourceDB, tx, caps.hasPolygonWeighGate)
+	validPolygons, err := migratePolygons(ctx, sourceDB, tx)
 	if err != nil {
 		return err
 	}
@@ -120,21 +120,14 @@ func connectSource(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 }
 
 type sourceSchemaCaps struct {
-	hasPolygonWeighGate bool
-	hasVehiclesTable    bool
-	hasWeighingsTable   bool
+	hasVehiclesTable  bool
+	hasWeighingsTable bool
 }
 
 func detectSourceSchemaCaps(ctx context.Context, src *pgxpool.Pool) (sourceSchemaCaps, error) {
 	var caps sourceSchemaCaps
 	if err := src.QueryRow(ctx, `
 		SELECT EXISTS (
-			SELECT 1 FROM information_schema.columns
-			WHERE table_schema = current_schema()
-			  AND table_name = 'polygon'
-			  AND column_name = 'weigh_gate_online'
-		),
-		EXISTS (
 			SELECT 1 FROM information_schema.tables
 			WHERE table_schema = current_schema()
 			  AND table_name = 'analytics_tko_vehicle'
@@ -144,13 +137,13 @@ func detectSourceSchemaCaps(ctx context.Context, src *pgxpool.Pool) (sourceSchem
 			WHERE table_schema = current_schema()
 			  AND table_name = 'analytics_tko_polygon_weighing'
 		)
-	`).Scan(&caps.hasPolygonWeighGate, &caps.hasVehiclesTable, &caps.hasWeighingsTable); err != nil {
+	`).Scan(&caps.hasVehiclesTable, &caps.hasWeighingsTable); err != nil {
 		return sourceSchemaCaps{}, fmt.Errorf("detect source schema capabilities: %w", err)
 	}
 	return caps, nil
 }
 
-func migratePolygons(ctx context.Context, src *pgxpool.Pool, tx pgx.Tx, hasWeighGateCols bool) (map[int64]bool, error) {
+func migratePolygons(ctx context.Context, src *pgxpool.Pool, tx pgx.Tx) (map[int64]bool, error) {
 	query := `
 		SELECT id,
 		       name,
@@ -159,32 +152,10 @@ func migratePolygons(ctx context.Context, src *pgxpool.Pool, tx pgx.Tx, hasWeigh
 		       contact_name,
 		       contact_phone,
 		       is_active,
-		       sort_order,
-		       FALSE,
-		       FALSE,
-		       FALSE,
-		       NULL::timestamptz
+		       sort_order
 		FROM polygon
 		ORDER BY id ASC
 	`
-	if hasWeighGateCols {
-		query = `
-		SELECT id,
-		       name,
-		       gps_lat,
-		       gps_lng,
-		       contact_name,
-		       contact_phone,
-		       is_active,
-		       sort_order,
-		       weigh_gate_online,
-		       weigh_gate_camera_connected,
-		       weigh_gate_scale_connected,
-		       weigh_gate_last_seen_at AT TIME ZONE 'UTC'
-		FROM polygon
-		ORDER BY id ASC
-	`
-	}
 	rows, err := src.Query(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("query source polygon: %w", err)
@@ -195,22 +166,18 @@ func migratePolygons(ctx context.Context, src *pgxpool.Pool, tx pgx.Tx, hasWeigh
 	count := 0
 	for rows.Next() {
 		var (
-			id              int64
-			name            *string
-			gpsLat          *float64
-			gpsLng          *float64
-			contactName     *string
-			contactPhone    *string
-			isActive        bool
-			sortOrder       int
-			online          bool
-			cameraConnected bool
-			scaleConnected  bool
-			lastSeenAt      *time.Time
+			id           int64
+			name         *string
+			gpsLat       *float64
+			gpsLng       *float64
+			contactName  *string
+			contactPhone *string
+			isActive     bool
+			sortOrder    int
 		)
 		if err := rows.Scan(
 			&id, &name, &gpsLat, &gpsLng, &contactName, &contactPhone,
-			&isActive, &sortOrder, &online, &cameraConnected, &scaleConnected, &lastSeenAt,
+			&isActive, &sortOrder,
 		); err != nil {
 			return nil, fmt.Errorf("scan source polygon: %w", err)
 		}
@@ -224,20 +191,13 @@ func migratePolygons(ctx context.Context, src *pgxpool.Pool, tx pgx.Tx, hasWeigh
 			slog.Warn("У полигона в Symfony пустое name, подставляем fallback", "polygon_id", id, "fallback", finalName)
 		}
 
-		var lastSeenUTC *time.Time
-		if lastSeenAt != nil {
-			t := lastSeenAt.UTC().Truncate(time.Second)
-			lastSeenUTC = &t
-		}
-
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO polygons (
 				id, name, gps_lat, gps_lng, contact_name, contact_phone,
-				is_active, sort_order,
-				weigh_gate_online, weigh_gate_camera_connected, weigh_gate_scale_connected, weigh_gate_last_seen_at
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+				is_active, sort_order
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		`, id, finalName, gpsLat, gpsLng, contactName, contactPhone,
-			isActive, sortOrder, online, cameraConnected, scaleConnected, lastSeenUTC,
+			isActive, sortOrder,
 		); err != nil {
 			return nil, fmt.Errorf("insert polygon %d: %w", id, err)
 		}
